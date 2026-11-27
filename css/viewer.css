@@ -1,0 +1,252 @@
+/* Bohrrito viewer for PowerPoint: the frame fills the add-in's window; a thin bar on top, the cards over the canvas. */
+
+html, body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+body {
+  font: 12px/1.35 "Segoe UI", Arial, sans-serif;
+  color: #1a2230;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+[hidden] { display: none !important; }
+
+.bv-frame {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+#bv-canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  outline: none;
+  touch-action: none;
+}
+
+/* ---------------------------------------------------------------------------------------------- buttons */
+.bv-btn, .bv-chip, .bv-menu-item, .bv-icon, .bv-corner {
+  font: inherit;
+  color: inherit;
+  background: #ffffff;
+  border: 1px solid #c3cad4;
+  border-radius: 4px;
+  padding: 2px 8px;
+  min-height: 22px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bv-btn:hover:not(:disabled), .bv-chip:hover, .bv-menu-item:hover, .bv-icon:hover, .bv-corner:hover { background: #eef2f7; }
+.bv-btn:focus-visible, .bv-chip:focus-visible, .bv-menu-item:focus-visible, .bv-icon:focus-visible, .bv-corner:focus-visible {
+  outline: 2px solid #1f5fd6;
+  outline-offset: 1px;
+}
+.bv-btn:disabled { color: #8b95a3; cursor: default; }
+.bv-btn[aria-pressed="true"], .bv-chip[aria-pressed="true"], .bv-corner[aria-pressed="true"] {
+  background: #dbe7fb;
+  border-color: #1f5fd6;
+}
+.bv-primary { background: #1f5fd6; border-color: #1f5fd6; color: #ffffff; }
+.bv-primary:hover:not(:disabled) { background: #1a51b8; }
+.bv-narrow { padding: 2px 5px; }
+.bv-danger { color: #a4262c; }
+
+/* ---------------------------------------------------------------------------------------------- toolbar */
+.bv-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  padding: 3px 6px;
+  background: rgba(255, 255, 255, 0.92);
+  border-bottom: 1px solid #d5dbe3;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+/* slide show: hidden until the pointer is near the top edge */
+.bv-frame[data-view="read"] .bv-bar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
+.bv-frame[data-view="read"][data-bar="near"] .bv-bar { transform: none; opacity: 1; pointer-events: auto; }
+.bv-split { display: inline-flex; }
+.bv-split .bv-btn:first-child { border-radius: 4px 0 0 4px; }
+.bv-split .bv-btn:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+
+.bv-corner {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 15;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.55;
+}
+.bv-corner:hover, .bv-corner[aria-pressed="true"] { opacity: 1; }
+
+/* ---------------------------------------------------------------------------------------------- menus */
+.bv-menu {
+  position: absolute;
+  right: 6px;
+  top: 30px;
+  z-index: 30;
+  min-width: 220px;
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 40px);
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  background: #ffffff;
+  border: 1px solid #c3cad4;
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(20, 30, 50, 0.18);
+}
+.bv-picmenu { right: 90px; min-width: 200px; }
+.bv-menu-title { font-weight: 600; overflow-wrap: anywhere; }
+.bv-menu-line { color: #4a5565; overflow-wrap: anywhere; }
+.bv-menu-row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.bv-menu-row > span { margin-right: 4px; }
+.bv-menu-item { text-align: left; border-color: transparent; padding: 3px 6px; white-space: normal; }
+.bv-check { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+
+/* ---------------------------------------------------------------------------------------------- cards */
+.bv-card {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  background: #ffffff;
+}
+.bv-mark { font-size: 18px; font-weight: 600; letter-spacing: 0.02em; color: #1f5fd6; }
+.bv-card-text { margin: 0; max-width: 46em; font-size: 13px; }
+.bv-card-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+.bv-hint { margin: 0; color: #4a5565; }
+.bv-small { margin: 0; color: #6b7684; font-size: 11px; }
+.bv-noscript { padding: 16px; }
+
+.bv-status {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  z-index: 25;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  box-sizing: border-box;
+  padding: 5px 10px;
+  background: rgba(26, 34, 48, 0.92);
+  color: #ffffff;
+  border-radius: 5px;
+  cursor: default;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.bv-status[data-kind="error"] { background: rgba(140, 26, 32, 0.95); }
+
+.bv-confirm {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 40;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  background: #fff7dc;
+  border-bottom: 1px solid #d9b84a;
+}
+.bv-confirm-text { flex: 1 1 auto; }
+
+.bv-panel {
+  position: absolute;
+  inset: 6px;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #c3cad4;
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(20, 30, 50, 0.18);
+}
+.bv-panel-head { display: flex; gap: 6px; align-items: center; }
+.bv-panel-title { flex: 1 1 auto; font-weight: 600; }
+.bv-panel-note { margin: 0; -webkit-user-select: text; user-select: text; }
+.bv-panel-text {
+  flex: 1 1 auto;
+  margin: 0;
+  overflow: auto;
+  padding: 6px;
+  background: #f5f7fa;
+  border: 1px solid #d5dbe3;
+  border-radius: 4px;
+  font: 11px/1.4 Consolas, "Courier New", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.bv-panel-img { flex: 1 1 auto; min-height: 0; max-width: 100%; object-fit: contain; border: 1px solid #d5dbe3; }
+
+/* ---------------------------------------------------------------------------------------------- value card */
+.bv-sheet {
+  position: absolute;
+  right: 6px;
+  top: 34px;
+  bottom: 6px;
+  z-index: 18;
+  width: min(45%, 300px);
+  max-width: 45%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid #c3cad4;
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(20, 30, 50, 0.18);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.bv-frame[data-view="read"] .bv-sheet { top: 6px; }
+.bv-sheet-head { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid #e1e6ec; }
+.bv-sheet-title { flex: 1 1 auto; font-weight: 600; overflow-wrap: anywhere; }
+.bv-badge { padding: 0 5px; border-radius: 3px; background: #1a2230; color: #ffffff; font-size: 11px; font-weight: 600; }
+.bv-tag { padding: 0 5px; border-radius: 3px; border: 1px solid #8b95a3; color: #4a5565; font-size: 11px; }
+.bv-icon { padding: 0 6px; min-height: 20px; border-color: transparent; font-size: 14px; line-height: 1; }
+.bv-sheet-body { flex: 1 1 auto; overflow: auto; padding: 6px 8px; }
+.bv-group h3 { margin: 6px 0 2px; font-size: 12px; font-weight: 600; }
+.bv-group:first-child h3 { margin-top: 0; }
+.bv-note { margin: 0 0 3px; color: #6b7684; font-size: 11px; }
+.bv-sheet table { width: 100%; border-collapse: collapse; }
+.bv-sheet th { text-align: left; font-weight: 400; padding: 1px 6px 1px 0; }
+.bv-sheet td { padding: 1px 0; }
+.bv-value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bv-unit { padding-left: 4px !important; color: #6b7684; white-space: nowrap; width: 1%; }

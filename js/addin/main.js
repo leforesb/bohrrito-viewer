@@ -1,0 +1,46 @@
+import { Viewer } from "../render/viewer.js";
+import { exportHalfHeight } from "../render/export.js";
+import * as codec from "../model/bohrview.js";
+import * as G from "../features/topology/meshes.js";
+import { VERSION, BUILD } from "./version.js";
+import { start, parseQuery } from "./startup.js";
+import { detectHost } from "./host.js";
+import { createStorage, viewText } from "./storage.js";
+import { applyScene } from "./scene_view.js";
+import { projectPlan, hitCp, nextPicks } from "./pick.js";
+import { measureLabel } from "./measure.js";
+import { installOverlays } from "./overlays.js";
+import { createSheet, sheetOf } from "./sheet.js";
+import { renderPicture, placePicture } from "./picture.js";
+import { createUi, spinState, spinStep, spinHold, spinRelease } from "./ui.js";
+import { collectReport, reportText } from "./diagnostics.js";
+import { createOfflineCopy } from "./sw_register.js";
+
+const root = document.getElementById("bv-frame");
+const canvas = document.getElementById("bv-canvas");
+let kept = null;
+try { kept = window.sessionStorage.getItem("hostInfoValue"); } catch (_) { kept = null; }
+const query = parseQuery(window.location.search, { hash: window.location.hash, stored: kept });
+
+const viewer = new Viewer(canvas, { elementsUrl: "data/elements.json", mouseMap: "standard", contextAttributes: { preserveDrawingBuffer: true } });
+viewer.overlay.setNotice(null);
+const storage = createStorage({ bytesToBase64: codec.bytesToBase64, base64ToBytes: codec.base64ToBytes, crc32: codec.crc32, maxFileBytes: codec.LIMITS.maxFileBytes });
+const offline = createOfflineCopy({ swUrl: "sw.js" });
+const version = { VERSION, BUILD };
+
+const controller = start({
+  query, detectHost, codec, storage, viewText, viewer, G, version, offline,
+  applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
+  pick: { projectPlan, hitCp, nextPicks }, measureLabel, sheetOf, installOverlays,
+  spin: { spinState, spinStep, spinHold, spinRelease },
+  renderPicture, placePicture,
+  ui: createUi(root, { canvas, createSheet }),
+  fetchBytes: async (path) => {
+    const r = await fetch(path, { cache: "no-cache" });
+    if (!r.ok) throw new Error(`not found (${r.status})`);
+    return r.arrayBuffer();
+  },
+  report: async (data) => reportText(await collectReport({ ...data, storageStats: storage.stats, viewer, offline })),
+});
+
+window.__bohrview = { ready: controller.ready, viewer, state: controller.state, controller };

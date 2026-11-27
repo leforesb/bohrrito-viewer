@@ -1,0 +1,253 @@
+import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT } from "./common.js";
+
+export const RAMP_GLSL = /* glsl */ `
+uniform vec2 uScalarRange;     // SCALAR / VOLUME: value range mapped onto the ramp
+uniform vec3 uRamp[5];         // SCALAR / VOLUME: colour ramp stops
+uniform float uRampT[5];       // their positions (0 … 1, increasing; equally spaced by default; an ESP map with white
+vec3 ramp(float t) {
+  t = clamp(t, 0.0, 1.0);
+  for (int k = 0; k < 4; k++) {
+    if (t <= uRampT[k + 1] || k == 3) {
+      float d = uRampT[k + 1] - uRampT[k];
+      return mix(uRamp[k], uRamp[k + 1], d > 1e-6 ? clamp((t - uRampT[k]) / d, 0.0, 1.0) : 1.0);
+    }
+  }
+  return uRamp[4];
+}
+`;
+
+export const VOLUME_GLSL = /* glsl */ `
+uniform highp sampler3D uVol;  // R16F / R32F volume data
+uniform int uVolClip;
+uniform int uVolCubic;         // 1: cubic B-spline sampling (smooth), 0: trilinear
+uniform float uContourStep;    // > 0: dark lines every uContourStep (data units)
+uniform vec4 uContourColor;
+float volCubic(vec3 p) {
+  vec3 n = vec3(textureSize(uVol, 0));
+  vec3 c = p * n - 0.5;
+  vec3 i = floor(c);
+  vec3 f = c - i;
+  vec3 f2 = f * f, f3 = f2 * f;
+  vec3 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+  vec3 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+  vec3 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+  vec3 w3 = f3 / 6.0;
+  vec3 g0 = w0 + w1, g1 = w2 + w3;
+  vec3 t0 = (i - 0.5 + w1 / max(g0, 1e-6)) / n;   // between texels i−1 and i
+  vec3 t1 = (i + 1.5 + w3 / max(g1, 1e-6)) / n;   // between texels i+1 and i+2
+  float v000 = texture(uVol, vec3(t0.x, t0.y, t0.z)).r, v100 = texture(uVol, vec3(t1.x, t0.y, t0.z)).r;
+  float v010 = texture(uVol, vec3(t0.x, t1.y, t0.z)).r, v110 = texture(uVol, vec3(t1.x, t1.y, t0.z)).r;
+  float v001 = texture(uVol, vec3(t0.x, t0.y, t1.z)).r, v101 = texture(uVol, vec3(t1.x, t0.y, t1.z)).r;
+  float v011 = texture(uVol, vec3(t0.x, t1.y, t1.z)).r, v111 = texture(uVol, vec3(t1.x, t1.y, t1.z)).r;
+  float a = mix(mix(v111, v011, g0.x), mix(v101, v001, g0.x), g0.y);
+  float b = mix(mix(v110, v010, g0.x), mix(v100, v000, g0.x), g0.y);
+  return mix(a, b, g0.z);
+}
+vec3 volColor(float val) {
+  float vspan = max(uScalarRange.y - uScalarRange.x, 1e-30);
+  vec3 c = ramp((val - uScalarRange.x) / vspan);
+  if (uContourStep > 0.0) {
+    float q = val / uContourStep;
+    float w = fwidth(q);
+    float line = w < 1e-5 ? 0.0 : 1.0 - smoothstep(0.0, 1.5 * w, abs(fract(q + 0.5) - 0.5));
+    c = mix(c, uContourColor.rgb, line * uContourColor.a);
+  }
+  return c;
+}
+`;
+
+export const MESH_VS = /* glsl */ `#version 300 es
+${PRELUDE}
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec4 aColor;
+layout(location = 3) in float aScalar;
+uniform int uHasNormals;
+uniform int uVertexColor;
+uniform vec4 uMeshColor;
+uniform float uFlip;          // −1 flips the normals (negative lobes drawn with the same winding)
+#ifdef VOLUME
+uniform mat4 uWorldToTex;     // world (Å) → 3-D texture coordinates of the volume
+out vec3 vTex;
+#endif
+out vec3 vPosV;
+out vec3 vNormalV;
+out vec4 vColor;
+out float vScalar;
+void main() {
+  vec4 pv = uView * vec4(aPos, 1.0);
+  vPosV = pv.xyz;
+  vNormalV = uHasNormals == 1 ? mat3(uView) * (aNormal * uFlip) : vec3(0.0);
+  vColor = uVertexColor == 1 ? aColor : uMeshColor;
+  vScalar = aScalar;
+#ifdef VOLUME
+  vTex = (uWorldToTex * vec4(aPos, 1.0)).xyz;
+#endif
+  gl_Position = uProj * pv;
+}
+`;
+
+export const MESH_FS = /* glsl */ `#version 300 es
+${PRELUDE}
+${FRAG_CAMERA}
+${SHADING}
+${PICK_OUT}
+uniform int uHasNormals;
+uniform float uOpacity;
+uniform float uMeshSpecular;
+uniform float uMeshShininess;
+uniform int uLit;
+uniform int uMeshId;
+${RAMP_GLSL}
+#ifdef VOLUME
+${VOLUME_GLSL}
+in vec3 vTex;
+#endif
+#ifdef PEEL
+uniform sampler2D uOpaqueDepth;
+uniform sampler2D uPrevDepth;
+uniform int uPeelIndex;
+#endif
+in vec3 vPosV;
+in vec3 vNormalV;
+in vec4 vColor;
+in float vScalar;
+#ifdef OIT
+layout(location = 0) out vec4 oAccum;
+layout(location = 1) out vec4 oWeight;
+#else
+out vec4 oColor;
+#endif
+
+void main() {
+#ifdef PICK
+  oColor = packPick(3, uMeshId);
+  return;
+#else
+#ifdef PEEL
+  ivec2 fc = ivec2(gl_FragCoord.xy);
+  if (gl_FragCoord.z >= texelFetch(uOpaqueDepth, fc, 0).r) discard;
+  if (uPeelIndex > 0 && gl_FragCoord.z <= texelFetch(uPrevDepth, fc, 0).r + 3e-7) discard;
+#endif
+  vec3 N = uHasNormals == 1 ? normalize(vNormalV) : normalize(cross(dFdx(vPosV), dFdy(vPosV)));
+  vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-vPosV);
+  if (dot(N, V) < 0.0) N = -N;         // two-sided lighting
+  vec4 base = vColor;
+#ifdef SCALAR
+  float span = max(uScalarRange.y - uScalarRange.x, 1e-30);
+  base.rgb = ramp((vScalar - uScalarRange.x) / span);
+#endif
+#ifdef VOLUME
+  if (uVolClip == 1 && (any(lessThan(vTex, vec3(0.0))) || any(greaterThan(vTex, vec3(1.0))))) discard;
+  float val = uVolCubic == 1 ? volCubic(vTex) : texture(uVol, vTex).r;
+  base.rgb = volColor(val);
+#endif
+  vec3 col = base.rgb;
+  if (uLit == 1) {
+    float nd = max(dot(N, uLightDir), 0.0);
+    vec3 H = normalize(uLightDir + V);
+    float sp = pow(max(dot(N, H), 0.0), uMeshShininess);
+    col = base.rgb * (uAmbient + uDiffuse * nd) + uMeshSpecular * sp;
+  }
+  col = fogCue(col, vPosV.z);
+  float a = clamp(base.a * uOpacity, 0.0, 1.0) * gFogKeep;
+#ifdef OIT
+  float zw = gl_FragCoord.z;
+  float w = clamp(a * max(1e-2, 3e3 * pow(1.0 - zw, 3.0)), 1e-2, 3e3);
+  oAccum = vec4(col * a * w, a);
+  oWeight = vec4(a * w, 0.0, 0.0, a);
+#else
+  oColor = vec4(col * a, a);
+#endif
+#endif
+}
+`;
+
+export function arrowTemplate(segments = 16) {
+  const v = [];
+  const ring = (k) => [Math.cos((2 * Math.PI * k) / segments), Math.sin((2 * Math.PI * k) / segments)];
+  for (let k = 0; k < segments; k++) {
+    const [c0, s0] = ring(k), [c1, s1] = ring(k + 1);
+    v.push(c0, s0, 0, 0, c1, s1, 0, 0, c1, s1, 0, 1);
+    v.push(c0, s0, 0, 0, c1, s1, 0, 1, c0, s0, 0, 1);
+    v.push(c0, s0, 1, 0, c1, s1, 1, 0, c0, s0, 1, 1);
+    v.push(0, 0, 2, 0, c1, s1, 2, 1, c0, s0, 2, 1);
+    v.push(0, 0, 3, 0, c1, s1, 3, 1, c0, s0, 3, 1);
+  }
+  return new Float32Array(v);
+}
+
+export const ARROW_VS = /* glsl */ `#version 300 es
+${PRELUDE}
+layout(location = 0) in vec4 aGeom;
+layout(location = 1) in vec3 aOrigin;
+layout(location = 2) in vec3 aVec;
+layout(location = 3) in vec4 aColor;
+layout(location = 4) in float aAtom;     // >= 0: origin follows this atom
+uniform float uRadius;                   // shaft radius (Å)
+uniform float uHeadRadius;
+uniform float uHeadLength;
+uniform float uScale;                    // vector length multiplier
+uniform float uMinLength;                // shorter vectors are hidden (VIB-002 threshold)
+uniform int uInstanceColor;
+uniform vec4 uArrowColor;
+uniform int uAnchor;                     // 0 tail at origin, 1 centred on origin
+uniform int uVibrate;                    // 1: the vector scales with the vibration phase
+out vec3 vPosV;
+out vec3 vNormalV;
+flat out vec4 vColor;
+flat out int vId;
+void main() {
+  vId = gl_InstanceID;
+  vec3 o = aAtom >= 0.0 ? atomData(int(aAtom)).xyz : aOrigin;
+  if (aAtom >= 0.0 && (atomFlags(int(aAtom)) & 1u) != 0u) { gl_Position = OFFSCREEN; return; }
+  vec3 vec = aVec * uScale;
+  float L = length(vec);
+  if (L < max(uMinLength, 1e-6)) { gl_Position = OFFSCREEN; return; }
+  vec3 u = vec / L;
+  if (uAnchor == 1) o -= 0.5 * vec;
+  vec3 e1 = normalize(cross(u, abs(u.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+  vec3 e2 = cross(u, e1);
+  float hl = min(uHeadLength, 0.5 * L);
+  float hr = uHeadRadius * (hl / max(uHeadLength, 1e-6));
+  float shaft = L - hl;
+  vec3 radial = e1 * aGeom.x + e2 * aGeom.y;
+  int part = int(aGeom.z + 0.5);
+  float t = aGeom.w;
+  vec3 p, n;
+  if (part == 0) { p = o + u * (t * shaft) + radial * uRadius; n = radial; }
+  else if (part == 1) { p = o + u * (shaft + t * hl) + radial * (hr * (1.0 - t)); n = normalize(radial * hl + u * hr); }
+  else if (part == 2) { p = o + u * shaft + radial * (hr * t); n = -u; }
+  else { p = o + radial * (uRadius * t); n = -u; }
+  vec4 pv = uView * vec4(p, 1.0);
+  vPosV = pv.xyz;
+  vNormalV = mat3(uView) * n;
+  vColor = uInstanceColor == 1 ? aColor : uArrowColor;
+  gl_Position = uProj * pv;
+}
+`;
+
+export const ARROW_FS = /* glsl */ `#version 300 es
+${PRELUDE}
+${FRAG_CAMERA}
+${SHADING}
+${PICK_OUT}
+uniform int uObjectId;
+in vec3 vPosV;
+in vec3 vNormalV;
+flat in vec4 vColor;
+flat in int vId;
+out vec4 oColor;
+void main() {
+#ifdef PICK
+  oColor = packPick(4, (uObjectId << 21) | (vId & 2097151));   // picking.js VECTOR_SHIFT / VECTOR_SLOTS
+#else
+  vec3 N = normalize(vNormalV);
+  vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-vPosV);
+  if (dot(N, V) < 0.0) N = -N;
+  vec3 col = uShading == 1 ? vColor.rgb * (0.55 + 0.45 * max(dot(N, uLightDir), 0.0)) : shadeLit(vColor.rgb, N, V);
+  col = fogCue(col, vPosV.z);
+  oColor = vec4(col * gFogKeep, gFogKeep);
+#endif
+}
+`;

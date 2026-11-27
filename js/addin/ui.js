@@ -1,0 +1,404 @@
+export const SPIN_RESUME_MS = 1500;
+export const SPIN_SPEEDS = Object.freeze([5, 10, 20]);
+export const SPIN_DEFAULT_SPEED = 10;
+export const SPIN_MAX_STEP_MS = 500;
+export const BAR_REVEAL_PX = 24;
+
+export function spinState({ on = false, speed = SPIN_DEFAULT_SPEED } = {}) {
+  return { on: on === true, speed: SPIN_SPEEDS.includes(speed) ? speed : SPIN_DEFAULT_SPEED, held: false, wait: 0 };
+}
+
+export function spinStep(state, dtMs, { visible = true } = {}) {
+  const s = state || spinState();
+  let dt = Number.isFinite(dtMs) ? Math.min(dtMs, SPIN_MAX_STEP_MS) : 0;
+  if (!s.on || !visible || s.held || !(dt > 0)) return { angle: 0, state: s };
+  let next = s;
+  if (s.wait > 0) {
+    const left = s.wait - dt;
+    if (left > 0) return { angle: 0, state: { ...s, wait: left } };
+    dt = -left;
+    next = { ...s, wait: 0 };
+  }
+  return { angle: (next.speed * dt) / 1000, state: next };
+}
+
+export function spinHold(state) { return { ...state, held: true }; }
+export function spinRelease(state) { return { ...state, held: false, wait: SPIN_RESUME_MS }; }
+
+const group = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+const plural = (n, one, many) => `${group(n)} ${n === 1 ? one : many}`;
+
+export function countsText(stats) {
+  if (!stats) return "";
+  const parts = [plural(stats.atoms ?? 0, "atom", "atoms"), plural(stats.bonds ?? 0, "bond", "bonds")];
+  if (stats.cps) parts.push(plural(stats.cps, "critical point", "critical points"));
+  if (stats.paths) parts.push(plural(stats.paths, "bond path", "bond paths"));
+  if (stats.triangles) parts.push(plural(stats.triangles, "triangle", "triangles"));
+  return parts.join(" · ");
+}
+
+const LABEL_TEXT = { off: "Labels", heavy: "Labels: heavy", all: "Labels: all" };
+const LABEL_TITLE = { off: "Atom labels: off (click: heavy atoms)", heavy: "Atom labels: heavy atoms (click: all atoms)", all: "Atom labels: all atoms (click: off)" };
+
+export function createUi(root, { canvas, createSheet = null, win = window } = {}) {
+  const doc = root.ownerDocument;
+  const listeners = new Map();
+  const emit = (type, detail = {}) => {
+    for (const fn of [...(listeners.get(type) || [])]) { try { fn(detail); } catch (e) { console.error(`ui "${type}" handler failed`, e); } }
+  };
+  const el = (tag, cls, text) => {
+    const e = doc.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+  const button = (cls, text, title, act) => {
+    const b = el("button", cls, text);
+    b.type = "button";
+    if (title) b.title = title;
+    if (act) b.addEventListener("click", (e) => { e.stopPropagation(); act(e); });
+    return b;
+  };
+
+  let phase = "loading", view = "read", kind = null, hasScene = false, canOpen = false;
+  let pictureOpts = { longSide: 3000, transparent: false };
+  let keyHandler = null;
+
+  const bar = el("div", "bv-bar");
+  bar.setAttribute("role", "toolbar");
+  const bOpen = button("bv-btn", "Open…", "Open a .bohrview file", () => emit("open"));
+  const bLabels = button("bv-btn", "Labels", LABEL_TITLE.off, () => emit("labels"));
+  const bSpin = button("bv-btn", "Spin", "Slow rotation (R)", () => emit("spin"));
+  bSpin.setAttribute("aria-pressed", "false");
+  const split = el("span", "bv-split");
+  const bPicture = button("bv-btn", "Picture", "A sharp picture of this view", () => { closeMenus(); emit("picture", { ...pictureOpts }); });
+  const bPicMenu = button("bv-btn bv-narrow", "▾", "Picture size", () => toggleMenu(picMenu));
+  split.append(bPicture, bPicMenu);
+  const bReset = button("bv-btn", "Reset view", "The view of the file", () => emit("reset"));
+  const bMenu = button("bv-btn bv-narrow", "⋯", "More", () => { emit("menu"); toggleMenu(menu); });
+  bar.append(bOpen, bLabels, bSpin, split, bReset, bMenu);
+  for (const [b, act] of [[bOpen, "open"], [bLabels, "labels"], [bSpin, "spin"], [bPicture, "picture"], [bPicMenu, "picture-menu"], [bReset, "reset"], [bMenu, "menu"]]) b.dataset.act = act;
+
+  const menu = el("div", "bv-menu");
+  menu.hidden = true;
+  const mTitle = el("div", "bv-menu-title");
+  const mCounts = el("div", "bv-menu-line");
+  const mVersion = el("div", "bv-menu-line");
+  const mOffline = el("div", "bv-menu-line");
+  const mSpeed = el("div", "bv-menu-row");
+  mSpeed.append(el("span", null, "Spin speed"));
+  const speedButtons = SPIN_SPEEDS.map((sp) => {
+    const b = button("bv-chip", `${sp}°/s`, `${sp} degrees per second`, () => emit("spin-speed", { speed: sp }));
+    b.dataset.speed = String(sp);
+    mSpeed.append(b);
+    return b;
+  });
+  const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
+  const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
+  const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
+  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mUpdate, mDiag, mRemove);
+
+  const picMenu = el("div", "bv-menu bv-picmenu");
+  picMenu.hidden = true;
+  picMenu.append(el("div", "bv-menu-line", "Long side"));
+  const sizeRow = el("div", "bv-menu-row");
+  const sizeButtons = [2000, 3000, 5000].map((px) => {
+    const b = button("bv-chip", `${px} px`, null, () => { pictureOpts = { ...pictureOpts, longSide: px }; paintPicMenu(); });
+    b.dataset.px = String(px);
+    sizeRow.append(b);
+    return b;
+  });
+  const transLabel = el("label", "bv-check");
+  const transBox = el("input");
+  transBox.type = "checkbox";
+  transBox.addEventListener("change", () => { pictureOpts = { ...pictureOpts, transparent: transBox.checked }; });
+  transLabel.append(transBox, el("span", null, "Transparent background"));
+  picMenu.append(sizeRow, transLabel);
+  function paintPicMenu() {
+    for (const b of sizeButtons) b.setAttribute("aria-pressed", String(+b.dataset.px === pictureOpts.longSide));
+    transBox.checked = pictureOpts.transparent;
+  }
+  paintPicMenu();
+  function closeMenus() { menu.hidden = true; picMenu.hidden = true; }
+  function toggleMenu(m) {
+    const open = m.hidden;
+    closeMenus();
+    m.hidden = !open;
+  }
+
+  const corner = button("bv-corner", "⟳", "Slow rotation (R)", () => emit("spin"));
+  corner.setAttribute("aria-pressed", "false");
+  corner.setAttribute("aria-label", "Spin");
+
+  const card = el("div", "bv-card");
+  const mark = el("div", "bv-mark", "Bohrrito");
+  const cardText = el("p", "bv-card-text", "Loading…");
+  const cardActions = el("div", "bv-card-actions");
+  const cOpen = button("bv-btn bv-primary", "Open a .bohrview file…", null, () => emit("open"));
+  const cExample = button("bv-btn", "Show the example", null, () => emit("example"));
+  cardActions.append(cOpen, cExample);
+  const cardHint = el("p", "bv-hint", "In Bohrrito: File ▸ Export ▸ Live 3D view for PowerPoint…");
+  const cardSmall = el("p", "bv-small", "");
+  card.append(mark, cardText, cardActions, cardHint, cardSmall);
+
+  const status = el("div", "bv-status");
+  status.setAttribute("role", "status");
+  status.hidden = true;
+  status.addEventListener("click", () => { status.hidden = true; });
+  let statusTimer = 0;
+
+  const confirmBar = el("div", "bv-confirm");
+  confirmBar.hidden = true;
+  const confirmText = el("span", "bv-confirm-text");
+  const confirmYes = button("bv-btn bv-primary", "OK");
+  const confirmNo = button("bv-btn", "Cancel");
+  confirmBar.append(confirmText, confirmYes, confirmNo);
+  let confirmDone = null;
+  const endConfirm = (v) => { confirmBar.hidden = true; const f = confirmDone; confirmDone = null; f?.(v); };
+  confirmYes.addEventListener("click", () => endConfirm(true));
+  confirmNo.addEventListener("click", () => endConfirm(false));
+
+  const panel = el("div", "bv-panel");
+  panel.hidden = true;
+  const panelHead = el("div", "bv-panel-head");
+  const panelTitle = el("span", "bv-panel-title");
+  const panelCopy = button("bv-btn", "Copy", "Copy the text");
+  const panelClose = button("bv-btn", "Close");
+  panelHead.append(panelTitle, panelCopy, panelClose);
+  const panelText = el("pre", "bv-panel-text");
+  panelText.tabIndex = 0;
+  const panelNote = el("p", "bv-panel-note");
+  const panelImg = el("img", "bv-panel-img");
+  panelImg.alt = "Picture of the view";
+  panel.append(panelHead, panelNote, panelText, panelImg);
+  let panelUrl = null;
+  function closePanel() {
+    panel.hidden = true;
+    if (panelUrl) { try { win.URL.revokeObjectURL(panelUrl); } catch (_) { /* gone */ } panelUrl = null; }
+    panelImg.removeAttribute("src");
+  }
+  panelClose.addEventListener("click", closePanel);
+  panelCopy.addEventListener("click", async () => {
+    const text = panelText.textContent || "";
+    let ok = false;
+    try { await win.navigator.clipboard.writeText(text); ok = true; } catch (_) { ok = false; }
+    if (!ok) {
+      try { const r = doc.createRange(); r.selectNodeContents(panelText); const s = win.getSelection(); s.removeAllRanges(); s.addRange(r); } catch (_) { /* no selection */ }
+    }
+    panelCopy.textContent = ok ? "Copied" : "Selected: Ctrl+C";
+    win.setTimeout(() => { panelCopy.textContent = "Copy"; }, 2500);
+  });
+
+  const input = el("input", "bv-file");
+  input.type = "file";
+  input.accept = ".bohrview";
+  input.hidden = true;
+  input.tabIndex = -1;
+  const takeFile = async (file) => {
+    if (!file) return;
+    let bytes = null;
+    try { bytes = await file.arrayBuffer(); } catch (_) { bytes = null; }
+    if (bytes) emit("file", { bytes });
+    else api.message("The file could not be read.", { kind: "error" });
+  };
+  input.addEventListener("change", () => { const f = input.files?.[0]; input.value = ""; takeFile(f); });
+
+  root.append(bar, menu, picMenu, corner, card, status, confirmBar, panel, input);
+  const sheet = createSheet ? createSheet(root, { onClose: () => emit("sheet-closed") }) : null;
+
+  function paint() {
+    root.dataset.phase = phase;
+    root.dataset.view = view;
+    root.dataset.kind = kind || "";
+    const read = view === "read";
+    const waiting = phase === "loading" || phase === "waiting";
+    card.hidden = phase === "scene";
+    cardActions.hidden = !(canOpen && (phase === "empty" || phase === "problem"));
+    cOpen.disabled = !canOpen;
+    cExample.hidden = phase !== "empty";
+    cExample.disabled = !canOpen;
+    cardHint.hidden = phase !== "empty";
+    cardSmall.hidden = phase !== "empty";
+    bar.hidden = waiting || (phase !== "scene" && read);
+    bOpen.hidden = read;
+    bOpen.disabled = !canOpen;
+    split.hidden = read && kind === "powerpoint";
+    for (const b of [bLabels, bSpin, bPicture, bPicMenu, bReset]) b.disabled = !hasScene;
+    mRemove.hidden = read || !hasScene || kind !== "powerpoint";
+    mUpdate.hidden = kind !== "powerpoint" && kind !== "browser";
+    corner.hidden = !(read && hasScene && phase === "scene");
+    if (bar.hidden) closeMenus();
+  }
+
+  let downAt = null, moved = false;
+  const inside = (e) => {
+    const r = root.getBoundingClientRect();
+    return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  };
+  if (canvas) {
+    canvas.addEventListener("pointerdown", (e) => {
+      closeMenus();
+      downAt = [e.clientX, e.clientY]; moved = false;
+      emit("pointer-down");
+    });
+    canvas.addEventListener("wheel", () => emit("wheel"), { passive: true });
+  }
+  win.addEventListener("pointermove", (e) => {
+    if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) moved = true;
+    const r = root.getBoundingClientRect();
+    const near = e.clientY - r.top <= BAR_REVEAL_PX || bar.contains(e.target) || !menu.hidden || !picMenu.hidden;
+    root.dataset.bar = near ? "near" : "";
+  }, true);
+  const endPointer = (e) => {
+    if (!downAt) return;
+    downAt = null;
+    emit("pointer-up", { dragged: moved, inside: inside(e) });
+  };
+  win.addEventListener("pointerup", endPointer, true);
+  win.addEventListener("pointercancel", endPointer, true);
+  root.addEventListener("pointerleave", () => { if (!downAt) { root.dataset.bar = menu.hidden && picMenu.hidden ? "" : "near"; emit("leave"); } });
+  win.addEventListener("blur", () => emit("blur"));
+  doc.addEventListener("visibilitychange", () => { if (doc.visibilityState !== "visible") emit("blur"); });
+  doc.addEventListener("pointerdown", (e) => {
+    if (!menu.contains(e.target) && !picMenu.contains(e.target) && !bar.contains(e.target)) closeMenus();
+  }, true);
+  doc.addEventListener("keydown", (e) => {
+    if (confirmDone && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endConfirm(false); return; }
+    if (!panel.hidden) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePanel(); } return; }
+    const t = e.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+    if (!keyHandler) return;
+    let used = false;
+    try { used = keyHandler({ key: e.key, code: e.code, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, shift: e.shiftKey }) === true; } catch (err) { console.error("key handler failed", err); }
+    if (used) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+
+  let lastSize = "";
+  const sized = () => {
+    const key = `${root.clientWidth}x${root.clientHeight}`;
+    if (key === lastSize) return;
+    lastSize = key;
+    emit("resize", { w: root.clientWidth, h: root.clientHeight });
+  };
+  if (typeof win.ResizeObserver === "function") new win.ResizeObserver(sized).observe(root);
+  win.addEventListener("resize", sized);
+
+  root.addEventListener("dragover", (e) => { if (kind === "browser") e.preventDefault(); });
+  root.addEventListener("drop", (e) => {
+    if (kind !== "browser") return;
+    e.preventDefault();
+    if (canOpen) takeFile(e.dataTransfer?.files?.[0]);
+  });
+
+  const api = {
+    on(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+      return () => listeners.get(type)?.delete(fn);
+    },
+    setKeyHandler(fn) { keyHandler = fn; },
+    setPhase(p, { text = "", canOpen: open = false } = {}) {
+      phase = p;
+      canOpen = !!open;
+      cardText.textContent = text;
+      paint();
+    },
+    setView(v, k = kind) { view = v === "read" ? "read" : "edit"; kind = k; paint(); },
+    setControls(c = {}) {
+      if (c.view) view = c.view;
+      if (c.kind !== undefined) kind = c.kind;
+      hasScene = !!c.hasScene;
+      canOpen = !!c.canOpen;
+      const labels = LABEL_TEXT[c.labels] ? c.labels : "off";
+      bLabels.textContent = LABEL_TEXT[labels];
+      bLabels.title = LABEL_TITLE[labels];
+      bLabels.setAttribute("aria-pressed", String(labels !== "off"));
+      const on = !!c.spin?.on;
+      bSpin.setAttribute("aria-pressed", String(on));
+      corner.setAttribute("aria-pressed", String(on));
+      for (const b of speedButtons) b.setAttribute("aria-pressed", String(+b.dataset.speed === c.spin?.speed));
+      paint();
+    },
+    setInfo({ title = "", counts = null, version = null, offline = "", stored = false, kind: k = kind } = {}) {
+      mTitle.textContent = title || (counts ? "Untitled view" : "No structure");
+      mCounts.textContent = countsText(counts);
+      mCounts.hidden = !counts;
+      const v = version ? `Viewer ${version.VERSION}${version.BUILD ? ` (${version.BUILD})` : ""}` : "Viewer";
+      mVersion.textContent = v + (counts && k === "powerpoint" ? (stored ? " · saved in this slide" : " · not saved in the slide") : "");
+      mOffline.textContent = `Offline copy: ${offline || "not available here"}`;
+      cardSmall.textContent = `${v} · offline copy: ${offline || "not available here"}`;
+    },
+    message(text, { kind: k = "info", sticky = false } = {}) {
+      win.clearTimeout(statusTimer);
+      if (!text) { status.hidden = true; return; }
+      status.textContent = text;
+      status.dataset.kind = k === "error" ? "error" : "info";
+      status.hidden = false;
+      if (!sticky) statusTimer = win.setTimeout(() => { status.hidden = true; }, 7000);
+    },
+    confirm(text, { yes = "OK", no = "Cancel" } = {}) {
+      if (confirmDone) endConfirm(false);
+      closeMenus();
+      confirmText.textContent = text;
+      confirmYes.textContent = yes;
+      confirmNo.textContent = no;
+      confirmBar.hidden = false;
+      try { confirmNo.focus(); } catch (_) { /* not focusable */ }
+      return new Promise((resolve) => { confirmDone = resolve; });
+    },
+    pickFile() { input.value = ""; input.click(); },
+    showSheet(s) { if (!sheet) return; if (s) sheet.show(s); else sheet.hide(); },
+    showReport(title, text) {
+      closeMenus();
+      panelTitle.textContent = title;
+      panelNote.hidden = true;
+      panelImg.hidden = true;
+      panelText.hidden = false;
+      panelCopy.hidden = false;
+      panelText.textContent = text;
+      panel.hidden = false;
+    },
+    showPicture(blob, text) {
+      closeMenus();
+      closePanel();
+      panelTitle.textContent = "Picture";
+      panelNote.textContent = text;
+      panelNote.hidden = false;
+      panelText.hidden = true;
+      panelCopy.hidden = true;
+      try { panelUrl = win.URL.createObjectURL(blob); panelImg.src = panelUrl; } catch (_) { panelUrl = null; }
+      panelImg.hidden = false;
+      panel.hidden = false;
+    },
+    download(blob, name) {
+      const url = win.URL.createObjectURL(blob);
+      const a = el("a");
+      a.href = url;
+      a.download = name;
+      a.hidden = true;
+      root.append(a);
+      a.click();
+      a.remove();
+      win.setTimeout(() => { try { win.URL.revokeObjectURL(url); } catch (_) { /* gone */ } }, 30000);
+    },
+    frameSize: () => [root.clientWidth, root.clientHeight],
+    visible: () => doc.visibilityState !== "hidden",
+    startTicker(fn) {
+      let raf = 0, last = null, stopped = false;
+      const step = (t) => {
+        if (stopped) return;
+        const dt = last == null ? 0 : t - last;
+        last = t;
+        try { fn(dt); } catch (e) { console.error("ticker failed", e); }
+        raf = win.requestAnimationFrame(step);
+      };
+      const away = () => { last = null; };
+      doc.addEventListener("visibilitychange", away);
+      raf = win.requestAnimationFrame(step);
+      return () => { stopped = true; win.cancelAnimationFrame(raf); doc.removeEventListener("visibilitychange", away); };
+    },
+    elements: { bar, menu, card, status, confirmBar, panel, input, corner },
+  };
+  paint();
+  return api;
+}
