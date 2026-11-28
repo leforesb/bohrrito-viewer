@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bohrrito vignette test</title>
+<link rel="stylesheet" href="t3.css">
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+</head>
+<body class="bg-clear">
+<!-- the vignette: all that shows while the box is minimised -->
+<button id="vig" class="vig" title="Show the test panel" aria-label="Show the test panel"></button>
+
+<div id="panel" hidden>
+  <button id="mini" class="mini" title="Minimise to the vignette" aria-label="Minimise">&#8211;</button>
+  <div class="head"><b>Vignette test</b> <span class="pill" id="ver"></span> <span class="pill" id="viewmode">view ?</span></div>
+  <canvas id="cv"></canvas>
+  <div class="rows">
+    <div class="row">
+      <span>Vignette:</span>
+      <button data-look="b">B</button><button data-look="logo">Logo</button><button data-look="view">View</button><button data-look="xyz">xyz</button>
+      <span class="sep"></span>
+      <span>Page behind:</span><button id="bBg">clear</button>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="cShrink"> Shrink the box itself when minimising</label>
+      <button id="bShapes">List the slide's shapes</button>
+    </div>
+    <div class="row">
+      <button id="bDlg">Open in a window</button><button id="bDlgClose" disabled>Close the window</button>
+    </div>
+  </div>
+  <pre id="stats"></pre>
+  <pre id="log"></pre>
+</div>
+<script src="common.js"></script>
+<script src="t3.js"></script>
+</body>
+</html>
