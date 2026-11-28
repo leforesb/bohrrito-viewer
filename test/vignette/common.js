@@ -4,7 +4,7 @@
 // frames).
 "use strict";
 
-const T3_VERSION = "test 3 (vignette, sharpness)";
+const T3_VERSION = "test 3b (vignette, sharpness)";
 
 function t3FrameMeter() {
   const times = [];                 // rAF timestamps of the last 10 s

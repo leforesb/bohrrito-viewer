@@ -25,7 +25,8 @@ function report() {
 function start(info) {
   office = !!(info && info.host);
   document.getElementById("bClose").addEventListener("click", () => {
-    if (office) { try { Office.context.ui.messageParent("closing"); } catch (_) { /* parent gone */ } }
+    // an Office window cannot close itself (window.close does nothing): it asks the slide box to close it
+    if (office) { try { Office.context.ui.messageParent("closing"); return; } catch (_) { /* parent gone */ } }
     window.close();
   });
   if (office) { try { Office.context.ui.messageParent(`window ready: ${innerWidth} x ${innerHeight} CSS px, dpr ${devicePixelRatio}`); } catch (_) { /* no parent */ } }

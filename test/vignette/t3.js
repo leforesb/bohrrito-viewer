@@ -132,7 +132,10 @@ function openWindow() {
     st.dlg = res.value;
     $("bDlgClose").disabled = false;
     log(`window: opened (${st.view} view)`);
-    st.dlg.addEventHandler(Office.EventType.DialogMessageReceived, (a) => log("window says: " + a.message));
+    st.dlg.addEventHandler(Office.EventType.DialogMessageReceived, (a) => {
+      log("window says: " + a.message);
+      if (a.message === "closing") closeWindow();    // a window cannot close itself: the box closes it
+    });
     st.dlg.addEventHandler(Office.EventType.DialogEventReceived, (a) => {
       log(`window: closed (code ${a.error})`);
       st.dlg = null;
