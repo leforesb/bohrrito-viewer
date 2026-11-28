@@ -44,5 +44,7 @@ export function measureLabel(picks, pos, names) {
   const segments = [];
   for (let k = 0; k + 1 < n; k++) segments.push([p[k], p[k + 1]]);
   const name = (i) => (names && typeof names[i] === "string" && names[i] ? names[i] : `#${i + 1}`);
-  return { kind, value, text: `${p.map(name).join("–")}  ${formatValue(kind, value)}`, anchor, segments };
+  const atoms = p.map(name).join("–");
+  const valueText = formatValue(kind, value);
+  return { kind, value, text: `${atoms}  ${valueText}`, atoms, valueText, anchor, segments };
 }

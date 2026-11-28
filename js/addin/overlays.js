@@ -1,4 +1,5 @@
 const FALLBACK_FONT = "Segoe UI, Arial, sans-serif";
+export const MEASURE_SCALE = Object.freeze({ s: 1.2, m: 1.8, l: 2.6 });
 
 export function fontOf(labels, k = 1) {
   const L = labels || {};
@@ -193,13 +194,39 @@ export function installOverlays(viewer, getState, G) {
       ctx.stroke();
     }
     ctx.setLineDash([]);
-    const a = frame.project(Float32Array.from(m.anchor));
-    if (!(a[2] >= 0)) return;
+    const sz = MEASURE_SCALE[s.measureSize] || MEASURE_SCALE.m;
     const L = st.labels || {};
-    ctx.font = fontOf({ ...L, bold: true }, k).css;
-    ctx.textBaseline = "middle";
+    const fAtoms = fontOf({ ...L, bold: false, size: 12 * sz, unit: "px" }, k);
+    const fValue = fontOf({ ...L, bold: true, size: 20 * sz, unit: "px" }, k);
+    const pad = 7 * sz * k, gap = 2 * sz * k;
+    ctx.font = fAtoms.css;
+    const wAtoms = ctx.measureText(m.atoms || "").width;
+    ctx.font = fValue.css;
+    const wValue = ctx.measureText(m.valueText || "").width;
+    const w = Math.max(wAtoms, wValue) + 2 * pad;
+    const h = fAtoms.px * 1.2 + gap + fValue.px * 1.15 + 2 * pad;
+    const bar = state().handle?.colorbar;
+    const hasBar = !!bar && Array.isArray(bar.ramp) && bar.ramp.length >= 2;
+    const x0 = 16 * k;
+    const bottom = hasBar ? frame.height - 38 * k - 10 * k : frame.height - 16 * k;
+    const y0 = bottom - h;
+    const r = 6 * sz * k;
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") ctx.roundRect(x0, y0, w, h, r);
+    else ctx.rect(x0, y0, w, h);
+    ctx.fillStyle = dark ? "rgba(24, 28, 36, 0.88)" : "rgba(255, 255, 255, 0.92)";
+    ctx.fill();
+    ctx.strokeStyle = dark ? "rgba(238, 241, 245, 0.35)" : "rgba(26, 34, 48, 0.25)";
+    ctx.lineWidth = Math.max(0.5, 0.75 * k);
+    ctx.stroke();
     ctx.textAlign = "left";
-    haloText(ctx, m.text, a[0] + 9 * k, a[1] + 13 * k, k, ink, halo, true);
+    ctx.textBaseline = "top";
+    ctx.font = fAtoms.css;
+    ctx.fillStyle = dark ? "rgba(238, 241, 245, 0.8)" : "#4a5565";
+    ctx.fillText(m.atoms || "", x0 + pad, y0 + pad);
+    ctx.font = fValue.css;
+    ctx.fillStyle = ink;
+    ctx.fillText(m.valueText || "", x0 + pad, y0 + pad + fAtoms.px * 1.2 + gap);
   }
 
   const offs = [

@@ -77,9 +77,9 @@ body {
   border-bottom: 1px solid #d5dbe3;
   transition: transform 120ms ease, opacity 120ms ease;
 }
-/* slide show: hidden until the pointer is near the top edge */
-.bv-frame[data-view="read"] .bv-bar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
-.bv-frame[data-view="read"][data-bar="near"] .bv-bar { transform: none; opacity: 1; pointer-events: auto; }
+/* hidden unless the round button in the top-right corner shows it (the slide show starts without it) */
+.bv-frame:not([data-bar="shown"]) .bv-bar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
+.bv-bar { padding-right: 36px; }
 .bv-split { display: inline-flex; }
 .bv-split .bv-btn:first-child { border-radius: 4px 0 0 4px; }
 .bv-split .bv-btn:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
@@ -96,9 +96,32 @@ body {
   border-radius: 12px;
   font-size: 14px;
   line-height: 1;
-  opacity: 0.55;
+  opacity: 0;
+  transition: opacity 150ms ease;
 }
-.bv-corner:hover, .bv-corner[aria-pressed="true"] { opacity: 1; }
+/* the round toolbar button, top right; it fades in as the pointer comes near (ui.js) */
+.bv-toggle {
+  position: absolute;
+  right: 6px;
+  top: 3px;
+  z-index: 25;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  color: inherit;
+  background: #ffffff;
+  border: 1px solid #c3cad4;
+  border-radius: 12px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.bv-toggle:hover { background: #eef2f7; }
+.bv-toggle:focus-visible { outline: 2px solid #1f5fd6; outline-offset: 1px; }
+.bv-toggle[aria-pressed="true"] { background: #dbe7fb; border-color: #1f5fd6; }
 
 /* ---------------------------------------------------------------------------------------------- menus */
 .bv-menu {
@@ -221,7 +244,7 @@ body {
   position: absolute;
   right: 6px;
   top: 34px;
-  bottom: 6px;
+  max-height: calc(100% - 40px);
   z-index: 18;
   width: min(45%, 300px);
   max-width: 45%;
@@ -235,18 +258,19 @@ body {
   -webkit-user-select: text;
   user-select: text;
 }
-.bv-frame[data-view="read"] .bv-sheet { top: 6px; }
+
 .bv-sheet-head { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid #e1e6ec; }
 .bv-sheet-title { flex: 1 1 auto; font-weight: 600; overflow-wrap: anywhere; }
 .bv-badge { padding: 0 5px; border-radius: 3px; background: #1a2230; color: #ffffff; font-size: 11px; font-weight: 600; }
 .bv-tag { padding: 0 5px; border-radius: 3px; border: 1px solid #8b95a3; color: #4a5565; font-size: 11px; }
 .bv-icon { padding: 0 6px; min-height: 20px; border-color: transparent; font-size: 14px; line-height: 1; }
-.bv-sheet-body { flex: 1 1 auto; overflow: auto; padding: 6px 8px; }
+.bv-sheet-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 8px; }
 .bv-group h3 { margin: 6px 0 2px; font-size: 12px; font-weight: 600; }
 .bv-group:first-child h3 { margin-top: 0; }
 .bv-note { margin: 0 0 3px; color: #6b7684; font-size: 11px; }
 .bv-sheet table { width: 100%; border-collapse: collapse; }
 .bv-sheet th { text-align: left; font-weight: 400; padding: 1px 6px 1px 0; }
 .bv-sheet td { padding: 1px 0; }
+.bv-term { cursor: help; text-decoration: underline dotted #8b95a3; text-underline-offset: 2px; }
 .bv-value { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bv-unit { padding-left: 4px !important; color: #6b7684; white-space: nowrap; width: 1%; }

@@ -2,7 +2,15 @@ export const SPIN_RESUME_MS = 1500;
 export const SPIN_SPEEDS = Object.freeze([5, 10, 20]);
 export const SPIN_DEFAULT_SPEED = 10;
 export const SPIN_MAX_STEP_MS = 500;
-export const BAR_REVEAL_PX = 24;
+export const FADE_NEAR_PX = 40;      // closer than this: fully visible
+export const FADE_FAR_PX = 160;      // farther than this: invisible
+
+export function fadeOpacity(d) {
+  if (!Number.isFinite(d)) return 0;
+  if (d <= FADE_NEAR_PX) return 1;
+  if (d >= FADE_FAR_PX) return 0;
+  return 1 - (d - FADE_NEAR_PX) / (FADE_FAR_PX - FADE_NEAR_PX);
+}
 
 export function spinState({ on = false, speed = SPIN_DEFAULT_SPEED } = {}) {
   return { on: on === true, speed: SPIN_SPEEDS.includes(speed) ? speed : SPIN_DEFAULT_SPEED, held: false, wait: 0 };
@@ -62,6 +70,7 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
 
   let phase = "loading", view = "read", kind = null, hasScene = false, canOpen = false;
   let pictureOpts = { longSide: 3000, transparent: false };
+  let barEdit = true, barRead = false;      // toolbar shown: the edit view's saved choice, the slide show's (starts hidden)
   let keyHandler = null;
 
   const bar = el("div", "bv-bar");
@@ -93,10 +102,18 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     mSpeed.append(b);
     return b;
   });
+  const mMeasure = el("div", "bv-menu-row");
+  mMeasure.append(el("span", null, "Measurement"));
+  const measureButtons = [["s", "Small"], ["m", "Medium"], ["l", "Large"]].map(([sz, text]) => {
+    const b = button("bv-chip", text, `${text} measurement bubble`, () => emit("measure-size", { size: sz }));
+    b.dataset.size = sz;
+    mMeasure.append(b);
+    return b;
+  });
   const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
   const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
   const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
-  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mUpdate, mDiag, mRemove);
+  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mUpdate, mDiag, mRemove);
 
   const picMenu = el("div", "bv-menu bv-picmenu");
   picMenu.hidden = true;
@@ -129,6 +146,14 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   const corner = button("bv-corner", "⟳", "Slow rotation (R)", () => emit("spin"));
   corner.setAttribute("aria-pressed", "false");
   corner.setAttribute("aria-label", "Spin");
+  const toggle = button("bv-toggle", "☰", "Show the toolbar", () => {
+    const shown = !barShown();
+    if (view === "read") barRead = shown; else barEdit = shown;
+    if (view !== "read") emit("bar", { shown });
+    paint();
+  });
+  toggle.setAttribute("aria-label", "Toolbar");
+  const barShown = () => (view === "read" ? barRead : barEdit);
 
   const card = el("div", "bv-card");
   const mark = el("div", "bv-mark", "Bohrrito");
@@ -203,7 +228,7 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   };
   input.addEventListener("change", () => { const f = input.files?.[0]; input.value = ""; takeFile(f); });
 
-  root.append(bar, menu, picMenu, corner, card, status, confirmBar, panel, input);
+  root.append(bar, menu, picMenu, corner, toggle, card, status, confirmBar, panel, input);
   const sheet = createSheet ? createSheet(root, { onClose: () => emit("sheet-closed") }) : null;
 
   function paint() {
@@ -226,9 +251,31 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     for (const b of [bLabels, bSpin, bPicture, bPicMenu, bReset]) b.disabled = !hasScene;
     mRemove.hidden = read || !hasScene || kind !== "powerpoint";
     mUpdate.hidden = kind !== "powerpoint" && kind !== "browser";
-    corner.hidden = !(read && hasScene && phase === "scene");
-    if (bar.hidden) closeMenus();
+    corner.hidden = !(hasScene && phase === "scene");
+    toggle.hidden = bar.hidden;
+    const shown = !bar.hidden && barShown();
+    root.dataset.bar = shown ? "shown" : "";
+    toggle.setAttribute("aria-pressed", String(shown));
+    toggle.title = shown ? "Hide the toolbar" : "Show the toolbar";
+    if (bar.hidden || !shown) closeMenus();
+    fade();
   }
+
+  let pointer = null;
+  function distanceTo(b) {
+    if (!pointer || b.hidden) return Infinity;
+    const r = b.getBoundingClientRect();
+    const dx = Math.max(r.left - pointer[0], 0, pointer[0] - r.right);
+    const dy = Math.max(r.top - pointer[1], 0, pointer[1] - r.bottom);
+    return Math.hypot(dx, dy);
+  }
+  function fade() {
+    const focused = (b) => doc.activeElement === b && b.matches?.(":focus-visible");
+    corner.style.opacity = String(focused(corner) ? 1 : fadeOpacity(distanceTo(corner)));
+    const keep = root.dataset.bar === "shown" || focused(toggle);
+    toggle.style.opacity = String(keep ? 1 : fadeOpacity(distanceTo(toggle)));
+  }
+  for (const b of [corner, toggle]) { b.addEventListener("focus", fade); b.addEventListener("blur", fade); }
 
   let downAt = null, moved = false;
   const inside = (e) => {
@@ -245,9 +292,8 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   }
   win.addEventListener("pointermove", (e) => {
     if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) moved = true;
-    const r = root.getBoundingClientRect();
-    const near = e.clientY - r.top <= BAR_REVEAL_PX || bar.contains(e.target) || !menu.hidden || !picMenu.hidden;
-    root.dataset.bar = near ? "near" : "";
+    pointer = [e.clientX, e.clientY];
+    fade();
   }, true);
   const endPointer = (e) => {
     if (!downAt) return;
@@ -256,8 +302,8 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   };
   win.addEventListener("pointerup", endPointer, true);
   win.addEventListener("pointercancel", endPointer, true);
-  root.addEventListener("pointerleave", () => { if (!downAt) { root.dataset.bar = menu.hidden && picMenu.hidden ? "" : "near"; emit("leave"); } });
-  win.addEventListener("blur", () => emit("blur"));
+  root.addEventListener("pointerleave", () => { pointer = null; fade(); if (!downAt) emit("leave"); });
+  win.addEventListener("blur", () => { pointer = null; fade(); emit("blur"); });
   doc.addEventListener("visibilitychange", () => { if (doc.visibilityState !== "visible") emit("blur"); });
   doc.addEventListener("pointerdown", (e) => {
     if (!menu.contains(e.target) && !picMenu.contains(e.target) && !bar.contains(e.target)) closeMenus();
@@ -303,9 +349,16 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
       cardText.textContent = text;
       paint();
     },
-    setView(v, k = kind) { view = v === "read" ? "read" : "edit"; kind = k; paint(); },
+    setView(v, k = kind) {
+      const next = v === "read" ? "read" : "edit";
+      if (next === "read" && view !== "read") barRead = false;    // every slide show starts clean
+      view = next; kind = k; paint();
+    },
     setControls(c = {}) {
-      if (c.view) view = c.view;
+      if (c.view) {
+        if (c.view === "read" && view !== "read") barRead = false;
+        view = c.view;
+      }
       if (c.kind !== undefined) kind = c.kind;
       hasScene = !!c.hasScene;
       canOpen = !!c.canOpen;
@@ -317,6 +370,9 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
       bSpin.setAttribute("aria-pressed", String(on));
       corner.setAttribute("aria-pressed", String(on));
       for (const b of speedButtons) b.setAttribute("aria-pressed", String(+b.dataset.speed === c.spin?.speed));
+      const size = ["s", "m", "l"].includes(c.measureSize) ? c.measureSize : "m";
+      for (const b of measureButtons) b.setAttribute("aria-pressed", String(b.dataset.size === size));
+      if (c.bar !== undefined) barEdit = c.bar !== false;
       paint();
     },
     setInfo({ title = "", counts = null, version = null, offline = "", stored = false, kind: k = kind } = {}) {
@@ -397,7 +453,7 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
       raf = win.requestAnimationFrame(step);
       return () => { stopped = true; win.cancelAnimationFrame(raf); doc.removeEventListener("visibilitychange", away); };
     },
-    elements: { bar, menu, card, status, confirmBar, panel, input, corner },
+    elements: { bar, menu, card, status, confirmBar, panel, input, corner, toggle },
   };
   paint();
   return api;

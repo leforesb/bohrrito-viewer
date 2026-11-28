@@ -4,6 +4,7 @@ export const PIECE_CHARS = 1_000_000;
 export const MAX_PIECES = 12;
 export const LABEL_MODES = Object.freeze(["off", "heavy", "all"]);
 export const SPIN_SPEEDS = Object.freeze([5, 10, 20]);
+export const MEASURE_SIZES = Object.freeze(["s", "m", "l"]);
 export const pieceKey = (i) => `bv1.p.${i}`;
 
 export class StorageError extends Error {
@@ -41,6 +42,8 @@ export function cleanView(v) {
     view: [v.view[0], v.view[1]],
     labels: LABEL_MODES.includes(v.labels) ? v.labels : "off",
     spin: { on: spin.on === true, speed: SPIN_SPEEDS.includes(spin.speed) ? spin.speed : 10 },
+    measureSize: MEASURE_SIZES.includes(v.measureSize) ? v.measureSize : "m",
+    bar: v.bar !== false,
   };
 }
 

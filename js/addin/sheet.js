@@ -1,3 +1,21 @@
+export const GLOSSARY = Object.freeze({
+  "ρ": "electron density",
+  "∇²ρ": "Laplacian of the density; < 0: charge concentration",
+  "λ₁": "Hessian eigenvalue", "λ₂": "Hessian eigenvalue", "λ₃": "Hessian eigenvalue",
+  "ε": "ellipticity λ₁/λ₂ − 1: 0 for a cylindrical bond, larger with π character",
+  "η": "|λ₁|/λ₃",
+  "G": "Lagrangian kinetic energy density",
+  "K": "Hamiltonian kinetic energy density",
+  "V": "potential energy density",
+  "H": "total energy density G + V",
+  "|V|/G": "< 1 closed shell · 1–2 intermediate · > 2 shared",
+  "H/ρ": "bond degree parameter",
+  "ELF": "electron localisation function",
+  "LOL": "localised orbital locator",
+  "ρα − ρβ": "spin density",
+  "|∇ρ|": "residual gradient",
+});
+
 export function sheetOf(scene, cpIndex) {
   const list = scene?.topology?.sheets;
   if (!Array.isArray(list) || cpIndex == null) return null;
@@ -51,7 +69,10 @@ export function createSheet(parent, { onClose = null } = {}) {
         const table = el("table");
         for (const row of g.rows || []) {
           const tr = el("tr");
-          tr.append(el("th", null, row[0] ?? ""), el("td", "bv-value", row[1] ?? ""), el("td", "bv-unit", row[2] ?? ""));
+          const th = el("th", null, row[0] ?? "");
+          const tip = Object.hasOwn(GLOSSARY, row[0]) ? GLOSSARY[row[0]] : null;
+          if (tip) { th.title = tip; th.className = "bv-term"; }
+          tr.append(th, el("td", "bv-value", row[1] ?? ""), el("td", "bv-unit", row[2] ?? ""));
           table.append(tr);
         }
         sec.append(table);

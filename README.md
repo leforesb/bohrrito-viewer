@@ -35,8 +35,12 @@ a computer without the add-in the slide shows a still picture only.
 ## Using it
 
 - **Open…** takes a `.bohrview` file and stores it in the slide. Save the presentation to keep it.
-- Drag to rotate, right-drag to pan, wheel to zoom. **Spin** (or the key R) turns the view slowly.
-- Click a critical point for its values; click two, three or four atoms for a distance, an angle or a torsion.
+- Drag to rotate, right-drag to pan, wheel to zoom. **Spin** (or the key R, once the viewer has been clicked) turns
+  the view slowly; so does the small round button in the bottom-right corner.
+- Click a critical point for its values; click two, three or four atoms for a distance, an angle or a torsion, shown
+  in a bubble in the bottom-left corner (⋯ ▸ Measurement: small, medium or large).
+- The round button in the top-right corner shows or hides the toolbar. A slide show starts without it; both round
+  buttons appear only when the pointer comes near them.
 - **Labels** switches the atom labels: off, heavy atoms, all atoms.
 - **Picture** places a sharp picture of the current view on the slide (for PDF export and printing). PowerPoint
   compresses pictures when it saves: for full sharpness switch on File ▸ Options ▸ Advanced ▸ "Do not compress

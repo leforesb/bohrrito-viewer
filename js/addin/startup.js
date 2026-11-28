@@ -96,7 +96,7 @@ export function start(deps) {
   const S = deps.spin;
   const state = {
     phase: "loading", problem: null, kind: null, view: "read", handle: null, sceneId: null, stored: false, verified: null,
-    labels: "off", spin: S.spinState(), picks: [], cp: null, measure: null, message: "",
+    labels: "off", spin: S.spinState(), picks: [], cp: null, measure: null, message: "", measureSize: "m", bar: true,
     fileInput: "not used yet", picture: "not used yet",
   };
   let host = null;
@@ -114,7 +114,7 @@ export function start(deps) {
   function controls() {
     ui.setControls({
       view: state.view, kind: state.kind, hasScene: !!state.handle, canOpen: canOpen(), labels: state.labels,
-      spin: { on: state.spin.on, speed: state.spin.speed },
+      spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, bar: state.bar,
     });
   }
   let phaseText = "";
@@ -192,7 +192,10 @@ export function start(deps) {
 
   function currentView() {
     const vs = state.handle.viewState();
-    return { scene: state.sceneId, camera: vs.camera, view: vs.view, labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed } };
+    return {
+      scene: state.sceneId, camera: vs.camera, view: vs.view, labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed },
+      measureSize: state.measureSize, bar: state.bar,
+    };
   }
   async function saveViewNow() {
     if (idleTimer != null) { T.clearTimeout(idleTimer); idleTimer = null; }
@@ -219,6 +222,8 @@ export function start(deps) {
     if (!v) return false;
     state.handle.setView(v.camera, v.view);
     state.labels = v.labels;
+    state.measureSize = v.measureSize || "m";
+    state.bar = v.bar !== false;
     setSpin(S.spinState(v.spin));
     fitNow();
     savedText = deps.viewText(currentView());
@@ -383,7 +388,7 @@ export function start(deps) {
     if (ev.type === "click" && ev.button === 0 && !ev.shift && !ev.ctrl && !ev.alt && !ev.meta) onClick(ev);
     return false;
   });
-  deps.installOverlays?.(viewer, () => ({ handle: state.handle, labels: state.labels, picks: state.picks, measure: state.measure, cp: state.cp }), G);
+  deps.installOverlays?.(viewer, () => ({ handle: state.handle, labels: state.labels, picks: state.picks, measure: state.measure, cp: state.cp, measureSize: state.measureSize }), G);
   ui.setKeyHandler((e) => onKey(e));
   ui.on("open", () => { requestOpen(); });
   ui.on("example", () => { showExample(); });
@@ -397,6 +402,16 @@ export function start(deps) {
   ui.on("spin-speed", ({ speed }) => {
     if (![5, 10, 20].includes(speed)) return;
     state.spin = { ...state.spin, speed };
+    controls(); touch();
+  });
+  ui.on("measure-size", ({ size }) => {
+    if (!["s", "m", "l"].includes(size)) return;
+    state.measureSize = size;
+    controls(); redraw(); touch();
+  });
+  ui.on("bar", ({ shown }) => {
+    if (state.view !== "edit") return;          // the slide show always starts without the bar
+    state.bar = shown !== false;
     controls(); touch();
   });
   ui.on("picture", (opts) => { takePicture(opts || {}); });
