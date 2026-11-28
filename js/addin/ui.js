@@ -4,6 +4,8 @@ export const SPIN_DEFAULT_SPEED = 10;
 export const SPIN_MAX_STEP_MS = 500;
 export const FADE_NEAR_PX = 40;      // closer than this: fully visible
 export const FADE_FAR_PX = 160;      // farther than this: invisible
+export const ZOOM_REPEAT_DELAY_MS = 400;   // a + / − button held down: the first repeat after this
+export const ZOOM_REPEAT_MS = 90;          // then one step every
 
 export function fadeOpacity(d) {
   if (!Number.isFinite(d)) return 0;
@@ -153,6 +155,23 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     paint();
   });
   toggle.setAttribute("aria-label", "Toolbar");
+  let zoomHold = null;
+  const stopZoom = () => { if (zoomHold) { win.clearTimeout(zoomHold); win.clearInterval(zoomHold); zoomHold = null; } };
+  const zoomButton = (cls, text, title, step) => {
+    const b = button(`bv-corner bv-zoom ${cls}`, text, title, (e) => { if (e.detail === 0) emit("zoom", { step }); });
+    b.setAttribute("aria-label", title);
+    b.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      stopZoom();
+      emit("zoom", { step });
+      zoomHold = win.setTimeout(() => { zoomHold = win.setInterval(() => emit("zoom", { step }), ZOOM_REPEAT_MS); }, ZOOM_REPEAT_DELAY_MS);
+    });
+    for (const ev of ["pointerup", "pointercancel", "pointerleave"]) b.addEventListener(ev, stopZoom);
+    return b;
+  };
+  const zoomIn = zoomButton("bv-zoom-in", "+", "Zoom in", 1);
+  const zoomOut = zoomButton("bv-zoom-out", "−", "Zoom out", -1);
   const barShown = () => (view === "read" ? barRead : barEdit);
 
   const card = el("div", "bv-card");
@@ -228,7 +247,7 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   };
   input.addEventListener("change", () => { const f = input.files?.[0]; input.value = ""; takeFile(f); });
 
-  root.append(bar, menu, picMenu, corner, toggle, card, status, confirmBar, panel, input);
+  root.append(bar, menu, picMenu, corner, zoomIn, zoomOut, toggle, card, status, confirmBar, panel, input);
   const sheet = createSheet ? createSheet(root, { onClose: () => emit("sheet-closed") }) : null;
 
   function paint() {
@@ -252,6 +271,8 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     mRemove.hidden = read || !hasScene || kind !== "powerpoint";
     mUpdate.hidden = kind !== "powerpoint" && kind !== "browser";
     corner.hidden = !(hasScene && phase === "scene");
+    zoomIn.hidden = zoomOut.hidden = corner.hidden;
+    if (corner.hidden) stopZoom();
     toggle.hidden = bar.hidden;
     const shown = !bar.hidden && barShown();
     root.dataset.bar = shown ? "shown" : "";
@@ -271,11 +292,13 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   }
   function fade() {
     const focused = (b) => doc.activeElement === b && b.matches?.(":focus-visible");
-    corner.style.opacity = String(focused(corner) ? 1 : fadeOpacity(distanceTo(corner)));
+    const group = [corner, zoomIn, zoomOut];
+    const op = group.some(focused) ? 1 : fadeOpacity(Math.min(...group.map(distanceTo)));
+    for (const b of group) b.style.opacity = String(op);
     const keep = root.dataset.bar === "shown" || focused(toggle);
     toggle.style.opacity = String(keep ? 1 : fadeOpacity(distanceTo(toggle)));
   }
-  for (const b of [corner, toggle]) { b.addEventListener("focus", fade); b.addEventListener("blur", fade); }
+  for (const b of [corner, zoomIn, zoomOut, toggle]) { b.addEventListener("focus", fade); b.addEventListener("blur", fade); }
 
   let downAt = null, moved = false;
   const inside = (e) => {
@@ -302,8 +325,8 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   };
   win.addEventListener("pointerup", endPointer, true);
   win.addEventListener("pointercancel", endPointer, true);
-  root.addEventListener("pointerleave", () => { pointer = null; fade(); if (!downAt) emit("leave"); });
-  win.addEventListener("blur", () => { pointer = null; fade(); emit("blur"); });
+  root.addEventListener("pointerleave", () => { stopZoom(); pointer = null; fade(); if (!downAt) emit("leave"); });
+  win.addEventListener("blur", () => { stopZoom(); pointer = null; fade(); emit("blur"); });
   doc.addEventListener("visibilitychange", () => { if (doc.visibilityState !== "visible") emit("blur"); });
   doc.addEventListener("pointerdown", (e) => {
     if (!menu.contains(e.target) && !picMenu.contains(e.target) && !bar.contains(e.target)) closeMenus();
@@ -453,7 +476,7 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
       raf = win.requestAnimationFrame(step);
       return () => { stopped = true; win.cancelAnimationFrame(raf); doc.removeEventListener("visibilitychange", away); };
     },
-    elements: { bar, menu, card, status, confirmBar, panel, input, corner, toggle },
+    elements: { bar, menu, card, status, confirmBar, panel, input, corner, zoomIn, zoomOut, toggle },
   };
   paint();
   return api;

@@ -99,6 +99,10 @@ body {
   opacity: 0;
   transition: opacity 150ms ease;
 }
+/* + / − (zoom) stacked above the Spin button; they fade with it (ui.js) */
+.bv-zoom { font-size: 16px; font-weight: 600; touch-action: none; user-select: none; }
+.bv-zoom-out { bottom: 34px; }
+.bv-zoom-in { bottom: 62px; }
 /* the round toolbar button, top right; it fades in as the pointer comes near (ui.js) */
 .bv-toggle {
   position: absolute;

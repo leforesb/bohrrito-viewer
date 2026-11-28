@@ -1,6 +1,7 @@
 export const EXAMPLE_PATH = "sample/example.bohrview";
 const IDLE_SAVE_MS = 3000;
 const SLOW_SAVE_MS = 300;
+export const ZOOM_STEP = 0.87;     // one press of + (halfHeight x 0.87); − divides by it
 
 export const MESSAGES = Object.freeze({
   loading: "Loading…",
@@ -446,6 +447,14 @@ export function start(deps) {
     if (!inside) saveViewNow(); else touch();
   });
   ui.on("wheel", () => { state.spin = S.spinRelease(S.spinHold(state.spin)); dirty = true; touch(); });
+  ui.on("zoom", ({ step } = {}) => {
+    if (!state.handle || (step !== 1 && step !== -1)) return;
+    viewer.camera.zoom(step > 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
+    try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
+    state.spin = S.spinRelease(S.spinHold(state.spin));
+    dirty = true;
+    touch();
+  });
   ui.on("leave", () => { saveViewNow(); });
   ui.on("blur", () => { saveViewNow(); });
 
