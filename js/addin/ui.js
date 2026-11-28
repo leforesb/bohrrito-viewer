@@ -1,4 +1,6 @@
 export const SPIN_RESUME_MS = 1500;
+export const SPIN_START_MS = 1000;
+export const SPIN_RAMP_MS = 800;
 export const SPIN_SPEEDS = Object.freeze([5, 10, 20]);
 export const SPIN_DEFAULT_SPEED = 10;
 export const SPIN_MAX_STEP_MS = 500;
@@ -15,7 +17,11 @@ export function fadeOpacity(d) {
 }
 
 export function spinState({ on = false, speed = SPIN_DEFAULT_SPEED } = {}) {
-  return { on: on === true, speed: SPIN_SPEEDS.includes(speed) ? speed : SPIN_DEFAULT_SPEED, held: false, wait: 0 };
+  return { on: on === true, speed: SPIN_SPEEDS.includes(speed) ? speed : SPIN_DEFAULT_SPEED, held: false, wait: 0, ramp: 0 };
+}
+
+export function spinTurning(state, { visible = true } = {}) {
+  return !!state && state.on === true && !!visible && !state.held && !(state.wait > 0);
 }
 
 export function spinStep(state, dtMs, { visible = true } = {}) {
@@ -29,11 +35,23 @@ export function spinStep(state, dtMs, { visible = true } = {}) {
     dt = -left;
     next = { ...s, wait: 0 };
   }
-  return { angle: (next.speed * dt) / 1000, state: next };
+  let angle = 0;
+  if (next.ramp > 0 && dt > 0) {
+    const r = Math.min(dt, next.ramp);
+    const e0 = SPIN_RAMP_MS - next.ramp, e1 = e0 + r;
+    angle += (next.speed * (e1 * e1 - e0 * e0)) / (2 * SPIN_RAMP_MS * 1000);
+    next = { ...next, ramp: next.ramp - r };
+    dt -= r;
+  }
+  return { angle: angle + (next.speed * dt) / 1000, state: next };
 }
 
 export function spinHold(state) { return { ...state, held: true }; }
-export function spinRelease(state) { return { ...state, held: false, wait: SPIN_RESUME_MS }; }
+export function spinRelease(state) { return { ...state, held: false, wait: SPIN_RESUME_MS, ramp: SPIN_RAMP_MS }; }
+export function spinDelay(state, ms) {
+  const w = Number.isFinite(ms) && ms > 0 ? ms : 0;
+  return { ...state, wait: Math.max(w, state?.wait > 0 ? state.wait : 0), ramp: SPIN_RAMP_MS };
+}
 
 const group = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 const plural = (n, one, many) => `${group(n)} ${n === 1 ? one : many}`;
@@ -300,34 +318,71 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   }
   for (const b of [corner, zoomIn, zoomOut, toggle]) { b.addEventListener("focus", fade); b.addEventListener("blur", fade); }
 
-  let downAt = null, moved = false;
+  let downAt = null, downId = null, moved = false, over = false;
+  let lost = null;                    // {id, moved}: a press let go at a blur whose capture was kept
   const inside = (e) => {
     const r = root.getBoundingClientRect();
     return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
   };
+  const enter = () => { if (over) return; over = true; emit("enter"); };
   if (canvas) {
     canvas.addEventListener("pointerdown", (e) => {
       closeMenus();
-      downAt = [e.clientX, e.clientY]; moved = false;
+      lost = null;
+      downAt = [e.clientX, e.clientY]; downId = e.pointerId; moved = false;
       emit("pointer-down");
     });
     canvas.addEventListener("wheel", () => emit("wheel"), { passive: true });
+    for (const type of ["webglcontextlost", "webglcontextrestored"]) canvas.addEventListener(type, () => emit("lifecycle", { type }));
   }
   win.addEventListener("pointermove", (e) => {
     if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) moved = true;
+    if (lost && e.pointerId === lost.id) {
+      if (e.buttons === 0) { release(lost.id); lost = null; } else lost.moved = true;
+    }
     pointer = [e.clientX, e.clientY];
+    if (!over && inside(e)) enter();
     fade();
   }, true);
+  const release = (id) => {
+    try { if (canvas && id != null && canvas.hasPointerCapture?.(id)) canvas.releasePointerCapture(id); } catch (_) { /* no capture */ }
+  };
   const endPointer = (e) => {
-    if (!downAt) return;
-    downAt = null;
-    emit("pointer-up", { dragged: moved, inside: inside(e) });
+    const isIn = inside(e);
+    if (!isIn) over = false;            // released outside: a pointerleave may never come
+    if (!downAt) {
+      if (lost && e.pointerId === lost.id) { const m = lost.moved; lost = null; emit("pointer-up", { dragged: m, inside: isIn }); }
+      return;
+    }
+    downAt = null; downId = null;
+    emit("pointer-up", { dragged: moved, inside: isIn });
   };
   win.addEventListener("pointerup", endPointer, true);
   win.addEventListener("pointercancel", endPointer, true);
-  root.addEventListener("pointerleave", () => { stopZoom(); pointer = null; fade(); if (!downAt) emit("leave"); });
-  win.addEventListener("blur", () => { stopZoom(); pointer = null; fade(); emit("blur"); });
-  doc.addEventListener("visibilitychange", () => { if (doc.visibilityState !== "visible") emit("blur"); });
+  const letGo = ({ capture = false } = {}) => {
+    if (capture && lost) { release(lost.id); lost = null; }
+    if (!downAt) return;
+    const id = downId;
+    downAt = null; downId = null;
+    if (capture) release(id); else lost = { id, moved };
+    emit("pointer-up", { dragged: moved, inside: false });
+  };
+  root.addEventListener("pointerenter", enter);
+  root.addEventListener("pointerleave", () => { stopZoom(); pointer = null; over = false; fade(); if (!downAt) emit("leave"); });
+  win.addEventListener("blur", () => { stopZoom(); letGo(); pointer = null; over = false; fade(); emit("blur"); });
+  doc.addEventListener("visibilitychange", () => {
+    const st = doc.visibilityState;
+    emit("lifecycle", { type: "visibilitychange", state: st });
+    if (st !== "visible") { stopZoom(); letGo({ capture: true }); over = false; emit("blur"); emit("hidden"); } else emit("shown");
+  });
+  win.addEventListener("pagehide", (e) => {
+    emit("lifecycle", { type: "pagehide", persisted: !!e?.persisted });
+    stopZoom(); letGo({ capture: true }); over = false; emit("blur"); emit("hidden");
+  });
+  win.addEventListener("pageshow", (e) => {
+    emit("lifecycle", { type: "pageshow", persisted: !!e?.persisted });
+    if (e?.persisted) emit("shown");
+  });
   doc.addEventListener("pointerdown", (e) => {
     if (!menu.contains(e.target) && !picMenu.contains(e.target) && !bar.contains(e.target)) closeMenus();
   }, true);
@@ -344,10 +399,11 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
 
   let lastSize = "";
   const sized = () => {
-    const key = `${root.clientWidth}x${root.clientHeight}`;
+    const dpr = win.devicePixelRatio || 1;
+    const key = `${root.clientWidth}x${root.clientHeight}@${dpr}`;
     if (key === lastSize) return;
     lastSize = key;
-    emit("resize", { w: root.clientWidth, h: root.clientHeight });
+    emit("resize", { w: root.clientWidth, h: root.clientHeight, dpr });
   };
   if (typeof win.ResizeObserver === "function") new win.ResizeObserver(sized).observe(root);
   win.addEventListener("resize", sized);

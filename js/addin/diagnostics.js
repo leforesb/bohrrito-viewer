@@ -1,4 +1,5 @@
 const yesNo = (v) => (v === true ? "yes" : v === false ? "no" : "unknown");
+const seconds = (ms) => (Number.isFinite(ms) ? (ms / 1000).toFixed(3) : "?");
 const group = (n) => String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 
 export function reportText(d) {
@@ -46,6 +47,25 @@ export function reportText(d) {
     add("Service worker's own count", `build ${w.build ?? "?"}: ${w.siteCached ?? "?"} of ${w.siteFiles ?? "?"} site files, office.js ${yesNo(w.officeJs)}, ${w.officeEntries ?? "?"} Office files stored`);
   }
   add("WebGL", d.webgl ? `${d.webgl.webgl2 ? "WebGL2" : "no WebGL2 (2-D drawing)"} — ${d.webgl.renderer || "unknown renderer"}${d.webgl.software ? " (software rendering: reduced quality)" : ""}` : "–");
+  const cv = d.canvas;
+  add("Canvas", cv ? `${cv.w ?? "?"} × ${cv.h ?? "?"} device px; supersampling of the last frame: ${Number.isFinite(cv.supersample) ? cv.supersample : "–"}` : "–");
+  const q = d.spinQuality;
+  const slowMs = Number.isFinite(q?.slowMs) ? q.slowMs : 25;
+  const slow = (q?.intervals || []).filter((x) => x > slowMs);
+  const base = Number.isFinite(q?.baseMs) ? `; the display's own frame interval ${q.baseMs} ms` : "";
+  const ss = Number.isFinite(q?.supersample) ? `; supersampling before the switch: ${q.supersample}` : "";
+  add("Slow rotation frames", q?.frames === "moving"
+    ? `moving frames since ${seconds(q.at)} s (${slow.length} of the last ${(q.intervals || []).length} frame intervals over ${slowMs} ms: ${slow.map((x) => Math.round(x)).join(", ")} ms${base}${ss})`
+    : q ? "still quality (the frame rate kept up)" : "–");
+  const life = Array.isArray(d.lifecycle) ? d.lifecycle : [];
+  lines.push("");
+  lines.push(`Page events (last ${life.length}, seconds since the page started):`);
+  if (!life.length) lines.push("  none");
+  for (const e of life) {
+    const rest = Object.entries(e).filter(([k]) => k !== "t" && k !== "type")
+      .map(([k, v]) => `${k}=${Array.isArray(v) ? v.join(",") : v}`).join(" ");
+    lines.push(`  ${seconds(e.t).padStart(8)} s  ${e.type}${rest ? ` ${rest}` : ""}`);
+  }
   return lines.join("\n");
 }
 
@@ -54,7 +74,14 @@ export async function collectReport({ host = null, state = null, version = null,
     version: version?.VERSION ?? null, build: version?.BUILD ?? null, startedByOffice: !!query?.hostInfo,
     host: null, frame: null, stored: null, selectedFrame: null, hosts: [], offline: null, webgl: null,
     fileInput: state?.fileInput ?? null, picture: state?.picture ?? null, phase: state?.phase ?? null,
+    canvas: null, spinQuality: state?.spinQuality ?? null,
+    lifecycle: Array.isArray(state?.lifecycle) ? state.lifecycle.map((e) => ({ ...e })) : [],
   };
+  try {
+    const cv = viewer?.canvas;
+    const ss = viewer?.info?.supersample;
+    d.canvas = cv ? { w: cv.width, h: cv.height, supersample: Number.isFinite(ss) ? ss : null } : null;
+  } catch (_) { d.canvas = null; }
   try { d.frame = { w: env.innerWidth, h: env.innerHeight, dpr: env.devicePixelRatio }; } catch (_) { d.frame = null; }
   if (host && !host.problem && host.kind === "powerpoint") {
     try {

@@ -134,6 +134,7 @@ export class Interaction {
     this._on(c, "pointermove", (e) => this._move(e));
     this._on(c, "pointerup", (e) => this._up(e));
     this._on(c, "pointercancel", (e) => this._cancel(e));
+    this._on(c, "lostpointercapture", (e) => this._lostCapture(e));
     this._on(c, "pointerleave", (e) => { if (!this._g) this._dispatch(this._event("leave", e)); });
     this._on(c, "wheel", (e) => this._wheel(e), { passive: false });
     this._on(c, "contextmenu", (e) => {
@@ -274,6 +275,18 @@ export class Interaction {
       this._g = null;
       this._setGesture(null);
     }
+  }
+
+  _lostCapture(e) {
+    const g = this._g;
+    if (!g || g.id !== e.pointerId) return;
+    if (e.pointerType === "touch") {
+      this._touches.delete(e.pointerId);
+      if (this._touches.size < 2) this._pinch = null;
+    }
+    if (g.owner) this._dispatch(this._event("up", e, { cancelled: true }), g.owner);
+    this._g = null;
+    this._setGesture(null);
   }
 
   _hover(e) {

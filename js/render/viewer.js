@@ -1444,6 +1444,8 @@ export class Viewer {
     this.requestRender();
   }
 
+  markMoving() { this._markMoving(); }
+
   _markMoving() {
     this._movingUntil = performance.now() + IDLE_MS;
     clearTimeout(this._idleTimer);

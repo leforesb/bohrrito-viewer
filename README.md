@@ -38,6 +38,9 @@ a computer without the add-in the slide shows a still picture only.
 - Drag to rotate, right-drag to pan, wheel to zoom. **Spin** (or the key R, once the viewer has been clicked) turns
   the view slowly; so does the small round button in the bottom-right corner. The **+** and **−** buttons above it
   zoom (hold one down to keep zooming): use them in the slide show, where the wheel changes slide.
+- While editing, the slow rotation turns only while the pointer is over the viewer; when it leaves, the view goes
+  back to the saved one, which is the picture PowerPoint shows until the viewer has started. The slide show starts
+  still from the saved view and begins to turn after a second.
 - Click a critical point for its values; click two, three or four atoms for a distance, an angle or a torsion, shown
   in a bubble in the bottom-left corner (⋯ ▸ Measurement: small, medium or large).
 - The round button in the top-right corner shows or hides the toolbar. A slide show starts without it; the round
