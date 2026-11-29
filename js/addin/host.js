@@ -331,7 +331,8 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
     const holderType = env.PowerPoint?.ShapeType?.placeholder ?? "Placeholder";
     const aspect = env.innerWidth > 0 && env.innerHeight > 0 ? env.innerWidth / env.innerHeight : null;
     const sameAspect = (s) => !!aspect && s.width > 0 && s.height > 0 && Math.abs(s.width / s.height / aspect - 1) <= 0.02;
-    const expected = (s) => !expect || (Math.abs(s.width - expect.width) <= 1 && Math.abs(s.height - expect.height) <= 1) || sameAspect(s);
+    const expects = expect ? (Array.isArray(expect) ? expect : [expect]) : null;
+    const expected = (s) => !expects || expects.some((e) => Math.abs(s.width - e.width) <= 1 && Math.abs(s.height - e.height) <= 1) || sameAspect(s);
     let found = null;              // the size before, once the shape is chosen (kept for a late answer)
     try {
       const r = await limited(env, run.call(env.PowerPoint, async (ctx) => {

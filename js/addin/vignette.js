@@ -8,6 +8,17 @@ const DARK = "linear-gradient(135deg, #123552 0%, #0a1a2b 100%)";
 const CREAM = "#f2d7a0";
 const BLUE = "#123552";
 
+const WORD_PT = 14;
+const WORDS = Object.freeze({ view: { text: "View", em: 2.19 }, xyz: { text: "xyz", em: 1.39 } });
+const PAD_PT = 5, WORD_H_PT = 22;
+const wordBox = (look) => { const w = WORDS[look]; return { width: Math.round(w.em * WORD_PT + 2 * PAD_PT), height: WORD_H_PT }; };
+
+export function vignetteSize(look, side = VIGNETTE_PT) {
+  const k = side > 0 ? side / VIGNETTE_PT : 1;
+  if (WORDS[look]) { const b = wordBox(look); return { width: b.width * k, height: b.height * k }; }
+  return { width: VIGNETTE_PT * k, height: VIGNETTE_PT * k };
+}
+
 export function vignetteBackground(bg) {
   return bg === "white" ? "#ffffff" : DARK;
 }
@@ -29,12 +40,11 @@ export function vignetteSvg(look, bg) {
   const white = bg === "white";
   const ink = white ? BLUE : CREAM;
   if (look === "logo") return logo(white);
-  if (look === "view") {
-    return svg("0 0 100 100", `<text x="50" y="62" text-anchor="middle" font-family="'Segoe UI', Arial, sans-serif" font-size="33" font-weight="600" fill="${ink}">View</text>`);
-  }
-  if (look === "xyz") {
+  if (WORDS[look]) {
     const quiet = white ? "#6b7684" : "#9fb3c8";
-    return svg("0 0 100 100", `<text x="50" y="58" text-anchor="middle" font-family="Consolas, 'Courier New', monospace" font-size="28" fill="${quiet}">xyz</text>`);
+    const { width, height } = wordBox(look);
+    const w = WORDS[look];
+    return svg(`0 0 ${width} ${height}`, `<text x="${width / 2}" y="${(height / 2 + WORD_PT * 0.36).toFixed(2)}" text-anchor="middle" textLength="${(w.em * WORD_PT).toFixed(2)}" lengthAdjust="spacingAndGlyphs" font-family="'Segoe UI', Arial, sans-serif" font-size="${WORD_PT}" fill="${quiet}">${w.text}</text>`);
   }
   return svg("0 0 100 100", `<text x="50" y="76" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="76" font-weight="700" fill="${ink}">B</text>`);
 }

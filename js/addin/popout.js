@@ -85,7 +85,7 @@ export function createPopout(deps) {
       close();
       emit("onKey", m.dir);
     } else if (m.t === "vignette") {
-      if (m.action === "off" || m.action === "set") emit("onVignette", { action: m.action, look: m.look, bg: m.bg });
+      if (m.action === "off" || m.action === "on" || m.action === "set") emit("onVignette", { action: m.action, look: m.look, bg: m.bg });
     }
   }
 

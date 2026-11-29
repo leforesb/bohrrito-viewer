@@ -28,13 +28,18 @@ export function startWindow(deps) {
   const token = deps.token;
   const state = {
     phase: "loading", how: null, mode: deps.mode === "edit" ? "edit" : "read", labels: "off", spin: S.spinState(), picks: [], measure: null, measureSize: "m",
-    vignette: null, handle: null, cp: null,
+    vignette: { on: false, look: "b", bg: "dark" }, handle: null, cp: null, bar: true,
   };
   let stopTicker = null, headTimer = null;
   const send = (msg) => { if (!link || !token) return false; try { return link.send(H.encode({ ...msg, k: token })); } catch (_) { return false; } };
   const redraw = () => { try { viewer.overlay?.requestDraw?.(); } catch (_) { /* no overlay */ } };
-  const controls = () => ui.setControls({ labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed }, hasScene: !!state.handle });
-  function setPhase(phase, text = "") { state.phase = phase; ui.setPhase(phase, text); controls(); }
+  const controls = () => ui.setControls({
+    view: state.mode, kind: "window", hasScene: !!state.handle, labels: state.labels,
+    spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, bar: state.bar,
+  });
+  const paintVignette = () => ui.setVignette({ ...state.vignette, can: state.mode === "edit" });
+  const setMode = (m) => { ui.setView(m, "window"); paintVignette(); };
+  function setPhase(phase, text = "") { state.phase = phase; ui.setPhase(phase, { text }); controls(); }
   function armHead() {
     if (headTimer != null) T.clearTimeout(headTimer);
     headTimer = T.setTimeout(() => { headTimer = null; if (state.phase === "loading") setPhase("problem", MESSAGES.failed); }, HEAD_MS);
@@ -96,7 +101,8 @@ export function startWindow(deps) {
     try { scene = await codec.unpackScene(bytes); } catch (_) { setPhase("problem", MESSAGES.unreadable); return false; }
     const m = meta && typeof meta === "object" ? meta : {};
     state.mode = m.mode === "edit" ? "edit" : "read";
-    ui.setMode(state.mode);
+    if (typeof m.bar === "boolean") state.bar = m.bar;
+    setMode(state.mode);
     state.handle = deps.applyScene(viewer, scene, { id: token || "window" });
     if (m.camera) state.handle.setView(m.camera, m.view);
     fitNow();
@@ -108,13 +114,21 @@ export function startWindow(deps) {
     else if (Number.isInteger(m.cp) && m.cp >= 0 && deps.sheetOf?.(scene, m.cp)) selectCp(m.cp);
     setSpin(S.spinState(m.spin || {}));
     state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
-    state.vignette = state.mode === "edit" && m.vignette?.on ? { on: true, look: m.vignette.look, bg: m.vignette.bg } : null;
-    ui.setVignette(state.vignette);
+    setVignetteState(m.vignette);
+    let counts = null;
+    try { counts = codec.sceneStats ? codec.sceneStats(scene) : null; } catch (_) { counts = null; }
+    ui.setInfo?.({ title: typeof m.title === "string" ? m.title : "", counts, version: deps.version ?? null, kind: "window" });
     setPhase("scene");
     try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
     redraw();
     ui.focus?.();
     return true;
+  }
+
+  function setVignetteState(v) {
+    const o = v && typeof v === "object" ? v : {};
+    state.vignette = { on: o.on === true, look: typeof o.look === "string" ? o.look : "b", bg: typeof o.bg === "string" ? o.bg : "dark" };
+    paintVignette();
   }
 
   let receiver = null;
@@ -137,14 +151,13 @@ export function startWindow(deps) {
       state.how = "messages";
       show(res.bytes, res.meta).then((ok) => send({ t: "done", ok, error: ok ? undefined : "unreadable" }));
     } else if (m.t === "vignette" && m.vignette) {
-      state.vignette = state.mode === "edit" && m.vignette.on ? { on: true, look: m.vignette.look, bg: m.vignette.bg } : null;
-      ui.setVignette(state.vignette);
+      setVignetteState(m.vignette);
     }
   }
 
   async function begin() {
     setPhase("loading", MESSAGES.loading);
-    ui.setMode(state.mode);
+    setMode(state.mode);
     ui.focus?.();
     if (!token || !link) { setPhase("problem", MESSAGES.standalone); return; }
     link.onMessage(onMessage);
@@ -200,11 +213,35 @@ export function startWindow(deps) {
     controls(); redraw();
   });
   ui.on("spin", () => toggleSpin());
-  ui.on("vignette-off", () => { if (state.mode === "edit") send({ t: "vignette", action: "off" }); });
-  ui.on("vignette-set", ({ look, bg } = {}) => { if (state.mode === "edit") send({ t: "vignette", action: "set", look, bg }); });
+  ui.on("spin-speed", ({ speed } = {}) => {
+    if (![5, 10, 20].includes(speed)) return;
+    state.spin = { ...state.spin, speed };
+    controls();
+  });
+  ui.on("measure-size", ({ size } = {}) => {
+    if (!["s", "m", "l"].includes(size)) return;
+    state.measureSize = size;
+    controls(); redraw();
+  });
+  ui.on("bar", ({ shown } = {}) => { state.bar = shown !== false; controls(); });
+  ui.on("reset", () => {
+    if (!state.handle) return;
+    state.handle.resetView();
+    fitNow();
+    try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
+  });
+  ui.on("zoom", ({ step } = {}) => {
+    if (!state.handle || (step !== 1 && step !== -1)) return;
+    const k = deps.zoomStep > 0 ? deps.zoomStep : 0.87;
+    viewer.camera.zoom(step > 0 ? k : 1 / k);
+    try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
+    state.spin = S.spinRelease(S.spinHold(state.spin));
+  });
+  ui.on("vignette", ({ on } = {}) => { if (state.mode === "edit") send({ t: "vignette", action: on === false ? "off" : "on" }); });
+  ui.on("vignette-look", ({ look, bg } = {}) => { if (state.mode === "edit") send({ t: "vignette", action: "set", look, bg }); });
   ui.on("resize", () => fitNow());
   ui.on("pointer-down", () => { state.spin = S.spinHold(state.spin); });
-  ui.on("pointer-up", () => { state.spin = S.spinRelease(state.spin); });
+  ui.on("pointer-up", () => { if (state.spin.held) state.spin = S.spinRelease(state.spin); });
   ui.on("wheel", () => { state.spin = S.spinRelease(S.spinHold(state.spin)); });
   ui.on("shown", () => { state.spin = S.spinDelay(state.spin, S.SPIN_START_MS); });
 

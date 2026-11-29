@@ -463,7 +463,7 @@ export function start(deps) {
     const cv = cameraNow();
     return {
       mode: state.view, title: sceneTitle, camera: cv?.camera ?? null, view: cv?.view ?? null, labels: state.labels,
-      spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, picks: [...state.picks], cp: state.cp,
+      spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, picks: [...state.picks], cp: state.cp, bar: state.bar,
       vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg },
     };
   }
@@ -490,7 +490,7 @@ export function start(deps) {
     onProblem: (text) => { note("window", { what: "problem" }); controls(); say(text, { kind: "error" }); },
     onVignette: ({ action, look, bg } = {}) => {
       if (state.view !== "edit") return;
-      if (action === "off") { closeWindow(); setVignette(false); } else setVignetteLook({ look, bg });
+      if (action === "off") { closeWindow(); setVignette(false); } else if (action === "on") setVignette(true); else setVignetteLook({ look, bg });
     },
   };
 
@@ -513,6 +513,11 @@ export function start(deps) {
     redraw();
   }
   const vignettePt = Number.isFinite(deps.vignettePt) && deps.vignettePt > 0 ? deps.vignettePt : 36;
+  const vigSize = (look) => {
+    const s = typeof deps.vignetteSize === "function" ? deps.vignetteSize(look, vignettePt) : null;
+    return s && s.width > 0 && s.height > 0 ? { width: s.width, height: s.height } : { width: vignettePt, height: vignettePt };
+  };
+  const vigSizes = () => LOOKS.map(vigSize);
   async function setVignette(on) {
     if (vigBusy || busy || !host || state.view !== "edit" || state.phase !== "scene") return false;
     if (!!on === state.vignette.on) return false;
@@ -528,7 +533,7 @@ export function start(deps) {
         controls();
         let r = { ok: false, reason: "not in PowerPoint" };
         if (host.kind === "powerpoint") {
-          try { r = await host.resizeOwnShape({ width: vignettePt, height: vignettePt }); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
+          try { r = await host.resizeOwnShape(vigSize(state.vignette.look)); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
           if (!r.ok) say(`${MESSAGES.noShrink} (${r.reason}): the vignette fills the box as it is.`, { kind: "info" });
         }
         const before = r.ok || r.before ? r.before : null;
@@ -543,7 +548,7 @@ export function start(deps) {
         let resized = false;
         if (full && host.kind === "powerpoint") {
           let r;
-          try { r = await host.resizeOwnShape(full, { expect: { width: vignettePt, height: vignettePt } }); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
+          try { r = await host.resizeOwnShape(full, { expect: vigSizes() }); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
           resized = !!r.ok;
           if (!r.ok) say(`${MESSAGES.noGrow} (${r.reason}): drag its corner to make it larger.`, { kind: "info" });
         } else if (host.kind === "powerpoint") {
@@ -564,10 +569,17 @@ export function start(deps) {
   function setVignetteLook({ look, bg } = {}) {
     const next = { ...state.vignette, look: LOOKS.includes(look) ? look : state.vignette.look, bg: BGS.includes(bg) ? bg : state.vignette.bg };
     if (next.look === state.vignette.look && next.bg === state.vignette.bg) return;
+    const was = state.vignette.look;
     state.vignette = next;
     controls();
     popout?.sendVignette?.(state.vignette);
     if (state.view === "edit") { markDirty(); saveViewNow(); }
+    const a = vigSize(was), z = vigSize(next.look);
+    if (state.view === "edit" && next.on && host?.kind === "powerpoint" && (a.width !== z.width || a.height !== z.height)) {
+      Promise.resolve().then(() => host.resizeOwnShape(z, { expect: vigSizes() })).then((r) => {
+        if (r && !r.ok) say(`${MESSAGES.noShrink} (${r.reason}): the vignette fills the box as it is.`, { kind: "info" });
+      }).catch(() => { /* a message is enough */ });
+    }
   }
   function startAsVignette(r, v) {
     state.sceneId = r.id; state.stored = true; state.verified = true;

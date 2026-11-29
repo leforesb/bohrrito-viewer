@@ -70,8 +70,9 @@ export function countsText(stats) {
 const LABEL_TEXT = { off: "Labels", heavy: "Labels: heavy", all: "Labels: all" };
 const LABEL_TITLE = { off: "Atom labels: off (click: heavy atoms)", heavy: "Atom labels: heavy atoms (click: all atoms)", all: "Atom labels: all atoms (click: off)" };
 
-export function createUi(root, { canvas, createSheet = null, win = window, vignette: vigDraw = null } = {}) {
+export function createUi(root, { canvas, createSheet = null, win = window, vignette: vigDraw = null, role = "slide" } = {}) {
   const doc = root.ownerDocument;
+  const inWindow = role === "window";
   const listeners = new Map();
   const emit = (type, detail = {}) => {
     for (const fn of [...(listeners.get(type) || [])]) { try { fn(detail); } catch (e) { console.error(`ui "${type}" handler failed`, e); } }
@@ -219,8 +220,9 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     for (const ev of ["pointerup", "pointercancel", "pointerleave"]) b.addEventListener(ev, stopZoom);
     return b;
   };
-  const popoutBtn = button("bv-popout", "", "Open in a window", () => emit("window"));
-  popoutBtn.setAttribute("aria-label", "Open in a window");
+  const POP_TITLE = inWindow ? "Close the window (Esc)" : "Open in a window";
+  const popoutBtn = button("bv-popout", "", POP_TITLE, () => emit(inWindow ? "close" : "window"));
+  popoutBtn.setAttribute("aria-label", POP_TITLE);
   const popoutFace = el("span", "bv-popout-face");
   const NS = "http://www.w3.org/2000/svg";
   const icon = doc.createElementNS(NS, "svg");
@@ -228,7 +230,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   icon.setAttribute("width", "12");
   icon.setAttribute("height", "12");
   icon.setAttribute("aria-hidden", "true");
-  for (const d of ["M9 2.5h4.5V7", "M13.5 2.5 7.5 8.5", "M11.5 9.5v4h-9v-9h4"]) {
+  for (const d of inWindow ? ["M7.5 4v4.5H12", "M13.5 2.5 7.5 8.5", "M11.5 9.5v4h-9v-9h4"] : ["M9 2.5h4.5V7", "M13.5 2.5 7.5 8.5", "M11.5 9.5v4h-9v-9h4"]) {
     const path = doc.createElementNS(NS, "path");
     path.setAttribute("d", d);
     path.setAttribute("fill", "none");
@@ -345,7 +347,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     cExample.disabled = !canOpen;
     cardHint.hidden = phase !== "empty";
     cardSmall.hidden = phase !== "empty";
-    const vOn = vig.on && phase === "scene";
+    const vOn = vig.on && phase === "scene" && !inWindow;      // the window never draws the vignette
     root.dataset.vignette = vOn ? "on" : "";
     vignetteEl.hidden = !vOn;
     if (vOn && vigDraw) {
@@ -375,22 +377,23 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     for (const b of [bLabels, bSpin, bPicture, bPicMenu, bReset]) b.disabled = !hasScene;
     for (const b of [bOpen, bLabels, bSpin, split, bReset]) if (vOn) b.hidden = true;
     if (!vOn) for (const b of [bLabels, bSpin, bReset]) b.hidden = false;
-    mRemove.hidden = read || !hasScene || kind !== "powerpoint" || vOn;
+    mRemove.hidden = read || !hasScene || kind !== "powerpoint" || vOn || inWindow;
     mSpeed.hidden = mMeasure.hidden = vOn;
-    mWindow.hidden = mWinSize.hidden = !winAvailable;
+    mWindow.hidden = mWinSize.hidden = !winAvailable || inWindow;
     for (const b of winButtons) b.setAttribute("aria-pressed", String(+b.dataset.winsize === winSize));
     mVignette.hidden = !(vig.can && vigDraw);
     mVignette.textContent = vig.on ? "Show the structure on the slide" : "Show as a vignette";
-    looks.row.hidden = bgs.row.hidden = !(vOn && vig.can && vigDraw);
+    looks.row.hidden = bgs.row.hidden = !((vOn || (inWindow && vig.on)) && vig.can && vigDraw);
     for (const b of looks.buttons) b.setAttribute("aria-pressed", String(b.dataset.look === vig.look));
     for (const b of bgs.buttons) b.setAttribute("aria-pressed", String(b.dataset.bg === vig.bg));
-    mUpdate.hidden = kind !== "powerpoint" && kind !== "browser";
+    mUpdate.hidden = (kind !== "powerpoint" && kind !== "browser") || inWindow;
+    if (inWindow) { bOpen.hidden = true; split.hidden = true; mDiag.hidden = true; mOffline.hidden = true; }
     corner.hidden = !(hasScene && phase === "scene") || vOn;
     zoomIn.hidden = zoomOut.hidden = corner.hidden;
     if (corner.hidden) stopZoom();
     toggle.hidden = bar.hidden;
     const shown = !bar.hidden && barShown();
-    popoutBtn.hidden = !(winAvailable && hasScene && phase === "scene") || vOn;
+    popoutBtn.hidden = inWindow ? !(hasScene && phase === "scene") : !(winAvailable && hasScene && phase === "scene") || vOn;
     root.dataset.popout = popoutBtn.hidden ? "" : "on";
     popoutBtn.dataset.open = winOpen ? "on" : "";       // not a toggle: a second click does not close the window
     root.dataset.bar = shown ? "shown" : "";
@@ -484,13 +487,14 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     if (!menu.contains(e.target) && !picMenu.contains(e.target) && !bar.contains(e.target)) closeMenus();
   }, true);
   doc.addEventListener("keydown", (e) => {
+    if (inWindow && (e.key === "Escape" || e.key === "Esc") && (!menu.hidden || !picMenu.hidden)) { e.preventDefault(); e.stopPropagation(); closeMenus(); return; }
     if (confirmDone && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endConfirm(false); return; }
     if (!panel.hidden) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePanel(); } return; }
     const t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
     if (!keyHandler) return;
     let used = false;
-    try { used = keyHandler({ key: e.key, code: e.code, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, shift: e.shiftKey }) === true; } catch (err) { console.error("key handler failed", err); }
+    try { used = keyHandler({ key: e.key, code: e.code, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey, shift: e.shiftKey, onButton: !!t && t.tagName === "BUTTON" }) === true; } catch (err) { console.error("key handler failed", err); }
     if (used) { e.preventDefault(); e.stopPropagation(); }
   }, true);
 
@@ -520,6 +524,11 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       return () => listeners.get(type)?.delete(fn);
     },
     setKeyHandler(fn) { keyHandler = fn; },
+    focus() {
+      if (canvas && !canvas.hasAttribute("tabindex")) canvas.tabIndex = -1;      // focusable by script
+      try { win.focus(); } catch (_) { /* not allowed */ }
+      try { (canvas || root).focus({ preventScroll: true }); } catch (_) { /* not focusable */ }
+    },
     setPhase(p, { text = "", canOpen: open = false } = {}) {
       phase = p;
       canOpen = !!open;

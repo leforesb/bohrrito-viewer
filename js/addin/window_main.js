@@ -2,16 +2,16 @@ import { Viewer } from "../render/viewer.js";
 import { exportHalfHeight } from "../render/export.js";
 import * as codec from "../model/bohrview.js";
 import * as G from "../features/topology/meshes.js";
-import { parseQuery } from "./startup.js";
+import { parseQuery, ZOOM_STEP } from "./startup.js";
 import { applyScene } from "./scene_view.js";
 import { projectPlan, hitCp, nextPicks } from "./pick.js";
 import { createSheet, sheetOf } from "./sheet.js";
 import { measureLabel } from "./measure.js";
 import { installOverlays } from "./overlays.js";
-import { spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS } from "./ui.js";
+import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS } from "./ui.js";
 import { encode, decode, createReceiver, createStore, hex8 } from "./handover.js";
-import { LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
-import { createWindowUi } from "./window_ui.js";
+import { vignetteSvg, vignetteBackground, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
+import { VERSION, BUILD } from "./version.js";
 import { startWindow } from "./window_view.js";
 
 const root = document.getElementById("bw-frame");
@@ -78,7 +78,11 @@ const controller = startWindow({
   codec, viewer, G, measureLabel, nextPicks, pick: { projectPlan, hitCp, nextPicks }, sheetOf, installOverlays,
   applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
   spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS },
-  ui: createWindowUi(root, { canvas, createSheet, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) }),
+  zoomStep: ZOOM_STEP, version: { VERSION, BUILD },
+  ui: createUi(root, {
+    canvas, createSheet, role: "window",
+    vignette: { svg: vignetteSvg, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) },
+  }),
 });
 
 window.__bohrwindow = { ready: controller.ready, viewer, state: controller.state, controller };

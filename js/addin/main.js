@@ -17,7 +17,7 @@ import { collectReport, reportText } from "./diagnostics.js";
 import { createOfflineCopy } from "./sw_register.js";
 import { createPopout } from "./popout.js";
 import { encode, decode, splitText, newToken, hex8, createStore, PIECE_CHARS } from "./handover.js";
-import { vignetteSvg, vignetteBackground, VIGNETTE_PT, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
+import { vignetteSvg, vignetteBackground, vignetteSize, VIGNETTE_PT, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
 
 const root = document.getElementById("bv-frame");
 const canvas = document.getElementById("bv-canvas");
@@ -43,7 +43,7 @@ const controller = start({
     canvas, createSheet,
     vignette: { svg: vignetteSvg, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) },
   }),
-  vignettePt: VIGNETTE_PT,
+  vignettePt: VIGNETTE_PT, vignetteSize,
   popout: (host, events) => createPopout({
     host, events, store: handoverStore, bytesToBase64: codec.bytesToBase64, crc32: codec.crc32,
     handover: { encode, decode, splitText, newToken, hex8, PIECE_CHARS },
