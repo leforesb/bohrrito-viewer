@@ -1,9 +1,9 @@
 "use strict";
 
 const BUILD = {
- "version": "1.1.2",
- "build": "5629a99c995b",
- "cache": "bohrrito-viewer-5629a99c995b",
+ "version": "1.1.3",
+ "build": "2220edc9b8b1",
+ "cache": "bohrrito-viewer-2220edc9b8b1",
  "files": [
   "README.md",
   "css/viewer.css",
@@ -33,6 +33,7 @@ const BUILD = {
   "js/addin/vignette.js",
   "js/addin/window_main.js",
   "js/addin/window_view.js",
+  "js/addin/xyz.js",
   "js/core/app.js",
   "js/core/legacy_names.js",
   "js/features/topology/meshes.js",

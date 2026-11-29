@@ -4,7 +4,7 @@
            xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
            xsi:type="ContentApp">
   <Id>6b974201-30ba-4162-b20a-cafc0d65587a</Id>
-  <Version>1.1.2.0</Version>
+  <Version>1.1.3.0</Version>
   <ProviderName>Bohrrito</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="Bohrrito viewer"/>

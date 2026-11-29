@@ -161,10 +161,12 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   };
   const looks = chipRow("Vignette", vigDraw?.looks || [], "look", (id) => emit("vignette-look", { look: id, bg: vig.bg }));
   const bgs = chipRow("Background", vigDraw?.bgs || [], "bg", (id) => emit("vignette-look", { look: vig.look, bg: id }));
+  const mXyz = button("bv-menu-item", "Copy XYZ coordinates", "The structure as XYZ text, to paste into another program", () => { closeMenus(); emit("copy-xyz"); });
+  mXyz.dataset.act = "copy-xyz";
   const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
   const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
   const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
-  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mWindow, mWinSize, mVignette, looks.row, bgs.row, mUpdate, mDiag, mRemove);
+  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, mUpdate, mDiag, mRemove);
 
   const picMenu = el("div", "bv-menu bv-picmenu");
   picMenu.hidden = true;
@@ -379,6 +381,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     if (!vOn) for (const b of [bLabels, bSpin, bReset]) b.hidden = false;
     mRemove.hidden = read || !hasScene || kind !== "powerpoint" || vOn || inWindow;
     mSpeed.hidden = mMeasure.hidden = vOn;
+    mXyz.hidden = !hasScene || vOn || phase !== "scene";
     mWindow.hidden = mWinSize.hidden = !winAvailable || inWindow;
     for (const b of winButtons) b.setAttribute("aria-pressed", String(+b.dataset.winsize === winSize));
     mVignette.hidden = !(vig.can && vigDraw);

@@ -691,6 +691,15 @@ export function start(deps) {
     markDirty(); touch();
   });
   ui.on("remove", () => { remove(); });
+  ui.on("copy-xyz", async () => {
+    const st = state.handle?.scene?.structure;
+    if (!st || typeof deps.xyzText !== "function") return;
+    const text = deps.xyzText(st, { comment: sceneTitle });
+    let ok = false;
+    try { ok = (await deps.copyText?.(text)) === true; } catch (_) { ok = false; }
+    if (ok) say(`XYZ coordinates copied (${st.n} atom${st.n === 1 ? "" : "s"}).`, { kind: "info" });
+    else ui.showReport("XYZ coordinates", text);       // no clipboard here: the text to copy (Copy, or Ctrl+C)
+  });
   ui.on("diagnostics", async () => {
     state.windowText = popout ? popout.info() : `not available (${host?.dialog?.reason ?? "no dialog API"})`;
     let text;

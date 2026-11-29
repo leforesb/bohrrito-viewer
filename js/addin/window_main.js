@@ -12,6 +12,7 @@ import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_S
 import { encode, decode, createReceiver, createStore, hex8 } from "./handover.js";
 import { vignetteSvg, vignetteBackground, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
 import { VERSION, BUILD } from "./version.js";
+import { xyzText } from "./xyz.js";
 import { startWindow } from "./window_view.js";
 
 const root = document.getElementById("bw-frame");
@@ -72,13 +73,14 @@ viewer.overlay.setNotice(null);
 let store = null;
 try { store = createStore({ indexedDB: window.indexedDB ?? null }); } catch (_) { store = null; }
 
+const copyText = async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; } };
 const controller = startWindow({
   token, fromStorage: params.get("s") === "1", mode: params.get("m") === "e" ? "edit" : "read", store, link,
   handover: { encode, decode, createReceiver, hex8 },
   codec, viewer, G, measureLabel, nextPicks, pick: { projectPlan, hitCp, nextPicks }, sheetOf, installOverlays,
   applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
   spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS },
-  zoomStep: ZOOM_STEP, version: { VERSION, BUILD },
+  zoomStep: ZOOM_STEP, version: { VERSION, BUILD }, xyzText, copyText,
   ui: createUi(root, {
     canvas, createSheet, role: "window",
     vignette: { svg: vignetteSvg, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) },

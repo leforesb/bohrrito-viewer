@@ -3,6 +3,7 @@ import { exportHalfHeight } from "../render/export.js";
 import * as codec from "../model/bohrview.js";
 import * as G from "../features/topology/meshes.js";
 import { VERSION, BUILD } from "./version.js";
+import { xyzText } from "./xyz.js";
 import { start, parseQuery } from "./startup.js";
 import { detectHost } from "./host.js";
 import { createStorage, viewText } from "./storage.js";
@@ -29,6 +30,7 @@ const viewer = new Viewer(canvas, { elementsUrl: "data/elements.json", mouseMap:
 viewer.overlay.setNotice(null);
 const storage = createStorage({ bytesToBase64: codec.bytesToBase64, base64ToBytes: codec.base64ToBytes, crc32: codec.crc32, maxFileBytes: codec.LIMITS.maxFileBytes });
 const offline = createOfflineCopy({ swUrl: "sw.js" });
+const copyText = async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; } };
 const version = { VERSION, BUILD };
 let handoverStore = null;
 try { handoverStore = createStore({ indexedDB: window.indexedDB ?? null }); } catch (_) { handoverStore = null; }
@@ -43,7 +45,7 @@ const controller = start({
     canvas, createSheet,
     vignette: { svg: vignetteSvg, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) },
   }),
-  vignettePt: VIGNETTE_PT, vignetteSize,
+  vignettePt: VIGNETTE_PT, vignetteSize, xyzText, copyText,
   popout: (host, events) => createPopout({
     host, events, store: handoverStore, bytesToBase64: codec.bytesToBase64, crc32: codec.crc32,
     handover: { encode, decode, splitText, newToken, hex8, PIECE_CHARS },

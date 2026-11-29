@@ -26,6 +26,7 @@ export function startWindow(deps) {
   const S = deps.spin;
   const T = deps.timers || { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t) };
   const token = deps.token;
+  let title = "";
   const state = {
     phase: "loading", how: null, mode: deps.mode === "edit" ? "edit" : "read", labels: "off", spin: S.spinState(), picks: [], measure: null, measureSize: "m",
     vignette: { on: false, look: "b", bg: "dark" }, handle: null, cp: null, bar: true,
@@ -117,7 +118,8 @@ export function startWindow(deps) {
     setVignetteState(m.vignette);
     let counts = null;
     try { counts = codec.sceneStats ? codec.sceneStats(scene) : null; } catch (_) { counts = null; }
-    ui.setInfo?.({ title: typeof m.title === "string" ? m.title : "", counts, version: deps.version ?? null, kind: "window" });
+    title = typeof m.title === "string" ? m.title : "";
+    ui.setInfo?.({ title, counts, version: deps.version ?? null, kind: "window" });
     setPhase("scene");
     try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
     redraw();
@@ -224,6 +226,15 @@ export function startWindow(deps) {
     controls(); redraw();
   });
   ui.on("bar", ({ shown } = {}) => { state.bar = shown !== false; controls(); });
+  ui.on("copy-xyz", async () => {
+    const st = state.handle?.scene?.structure;
+    if (!st || typeof deps.xyzText !== "function") return;
+    const text = deps.xyzText(st, { comment: title });
+    let ok = false;
+    try { ok = (await deps.copyText?.(text)) === true; } catch (_) { ok = false; }
+    if (ok) ui.message?.(`XYZ coordinates copied (${st.n} atom${st.n === 1 ? "" : "s"}).`, { kind: "info" });
+    else ui.showReport?.("XYZ coordinates", text);
+  });
   ui.on("reset", () => {
     if (!state.handle) return;
     state.handle.resetView();
