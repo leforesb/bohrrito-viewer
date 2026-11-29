@@ -8,6 +8,8 @@ export const FADE_NEAR_PX = 40;      // closer than this: fully visible
 export const FADE_FAR_PX = 160;      // farther than this: invisible
 export const ZOOM_REPEAT_DELAY_MS = 400;   // a + / − button held down: the first repeat after this
 export const ZOOM_REPEAT_MS = 90;          // then one step every
+export const POPOUT_HIT_PX = Object.freeze([44, 40]);
+export const VIGNETTE_MENU_PX = Object.freeze([120, 90]);
 
 export function fadeOpacity(d) {
   if (!Number.isFinite(d)) return 0;
@@ -68,7 +70,7 @@ export function countsText(stats) {
 const LABEL_TEXT = { off: "Labels", heavy: "Labels: heavy", all: "Labels: all" };
 const LABEL_TITLE = { off: "Atom labels: off (click: heavy atoms)", heavy: "Atom labels: heavy atoms (click: all atoms)", all: "Atom labels: all atoms (click: off)" };
 
-export function createUi(root, { canvas, createSheet = null, win = window } = {}) {
+export function createUi(root, { canvas, createSheet = null, win = window, vignette: vigDraw = null } = {}) {
   const doc = root.ownerDocument;
   const listeners = new Map();
   const emit = (type, detail = {}) => {
@@ -92,6 +94,9 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   let pictureOpts = { longSide: 3000, transparent: false };
   let barEdit = true, barRead = false;      // toolbar shown: the edit view's saved choice, the slide show's (starts hidden)
   let keyHandler = null;
+  let winAvailable = false, winOpen = false, winSize = 80;
+  let vig = { on: false, look: "b", bg: "dark", can: false };
+  let barVignette = false;       // the toolbar over a vignette: hidden until the round button shows it (never saved)
 
   const bar = el("div", "bv-bar");
   bar.setAttribute("role", "toolbar");
@@ -130,10 +135,35 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     mMeasure.append(b);
     return b;
   });
+  const mWindow = button("bv-menu-item", "Open in a window", "The structure in a large window", () => { closeMenus(); emit("window"); });
+  mWindow.dataset.act = "window";
+  const mWinSize = el("div", "bv-menu-row");
+  mWinSize.append(el("span", null, "Window"));
+  const winButtons = [60, 80, 100].map((pc) => {
+    const b = button("bv-chip", `${pc} %`, `${pc} % of the screen`, () => emit("window-size", { size: pc }));
+    b.dataset.winsize = String(pc);
+    mWinSize.append(b);
+    return b;
+  });
+  const mVignette = button("bv-menu-item", "Show as a vignette", "A small icon on the slide; a click opens the window", () => { closeMenus(); emit("vignette", { on: !vig.on }); });
+  mVignette.dataset.act = "vignette";
+  const chipRow = (label, list, key, act) => {
+    const row = el("div", "bv-menu-row");
+    row.append(el("span", null, label));
+    const buttons = list.map(([id, name]) => {
+      const b = button("bv-chip", name, null, () => act(id));
+      b.dataset[key] = id;
+      row.append(b);
+      return b;
+    });
+    return { row, buttons };
+  };
+  const looks = chipRow("Vignette", vigDraw?.looks || [], "look", (id) => emit("vignette-look", { look: id, bg: vig.bg }));
+  const bgs = chipRow("Background", vigDraw?.bgs || [], "bg", (id) => emit("vignette-look", { look: vig.look, bg: id }));
   const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
   const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
   const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
-  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mUpdate, mDiag, mRemove);
+  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mWindow, mWinSize, mVignette, looks.row, bgs.row, mUpdate, mDiag, mRemove);
 
   const picMenu = el("div", "bv-menu bv-picmenu");
   picMenu.hidden = true;
@@ -168,8 +198,9 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   corner.setAttribute("aria-label", "Spin");
   const toggle = button("bv-toggle", "☰", "Show the toolbar", () => {
     const shown = !barShown();
-    if (view === "read") barRead = shown; else barEdit = shown;
-    if (view !== "read") emit("bar", { shown });
+    if (vig.on) barVignette = shown;
+    else if (view === "read") barRead = shown; else barEdit = shown;
+    if (view !== "read" && !vig.on) emit("bar", { shown });
     paint();
   });
   toggle.setAttribute("aria-label", "Toolbar");
@@ -188,9 +219,42 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     for (const ev of ["pointerup", "pointercancel", "pointerleave"]) b.addEventListener(ev, stopZoom);
     return b;
   };
+  const popoutBtn = button("bv-popout", "", "Open in a window", () => emit("window"));
+  popoutBtn.setAttribute("aria-label", "Open in a window");
+  const popoutFace = el("span", "bv-popout-face");
+  const NS = "http://www.w3.org/2000/svg";
+  const icon = doc.createElementNS(NS, "svg");
+  icon.setAttribute("viewBox", "0 0 16 16");
+  icon.setAttribute("width", "12");
+  icon.setAttribute("height", "12");
+  icon.setAttribute("aria-hidden", "true");
+  for (const d of ["M9 2.5h4.5V7", "M13.5 2.5 7.5 8.5", "M11.5 9.5v4h-9v-9h4"]) {
+    const path = doc.createElementNS(NS, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.6");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    icon.append(path);
+  }
+  popoutFace.append(icon);
+  popoutBtn.append(popoutFace);
+  const vignetteEl = el("div", "bv-vignette");
+  vignetteEl.hidden = true;
+  vignetteEl.setAttribute("role", "button");
+  vignetteEl.tabIndex = 0;
+  vignetteEl.title = "Open in a window";
+  vignetteEl.addEventListener("click", (e) => { e.stopPropagation(); emit("vignette-click"); });
+  vignetteEl.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " " && e.key !== "Spacebar") return;
+    e.preventDefault(); e.stopPropagation();
+    emit("vignette-click");
+  });
+  let vigPainted = "";
   const zoomIn = zoomButton("bv-zoom-in", "+", "Zoom in", 1);
   const zoomOut = zoomButton("bv-zoom-out", "−", "Zoom out", -1);
-  const barShown = () => (view === "read" ? barRead : barEdit);
+  const barShown = () => (vig.on ? barVignette : view === "read" ? barRead : barEdit);
 
   const card = el("div", "bv-card");
   const mark = el("div", "bv-mark", "Bohrrito");
@@ -265,7 +329,7 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   };
   input.addEventListener("change", () => { const f = input.files?.[0]; input.value = ""; takeFile(f); });
 
-  root.append(bar, menu, picMenu, corner, zoomIn, zoomOut, toggle, card, status, confirmBar, panel, input);
+  root.append(vignetteEl, bar, menu, picMenu, corner, zoomIn, zoomOut, popoutBtn, toggle, card, status, confirmBar, panel, input);
   const sheet = createSheet ? createSheet(root, { onClose: () => emit("sheet-closed") }) : null;
 
   function paint() {
@@ -281,18 +345,54 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     cExample.disabled = !canOpen;
     cardHint.hidden = phase !== "empty";
     cardSmall.hidden = phase !== "empty";
-    bar.hidden = waiting || (phase !== "scene" && read);
+    const vOn = vig.on && phase === "scene";
+    root.dataset.vignette = vOn ? "on" : "";
+    vignetteEl.hidden = !vOn;
+    if (vOn && vigDraw) {
+      const key = `${vig.look}/${vig.bg}`;
+      if (key !== vigPainted) {
+        vigPainted = key;
+        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg);
+        vignetteEl.dataset.look = vig.look;
+        vignetteEl.dataset.bg = vig.bg;
+      }
+      const bgc = vigDraw.background(vig.bg);
+      vignetteEl.style.background = bgc;
+      root.style.background = bgc;
+      doc.body.style.background = vig.bg === "white" ? "#ffffff" : "#0e2439";
+      doc.documentElement.style.background = doc.body.style.background;
+    } else if (vigPainted !== "off") {
+      vigPainted = "off";
+      root.style.background = "";
+      doc.body.style.background = "";
+      doc.documentElement.style.background = "";
+    }
+    const big = root.clientWidth >= VIGNETTE_MENU_PX[0] && root.clientHeight >= VIGNETTE_MENU_PX[1];
+    bar.hidden = waiting || (phase !== "scene" && read) || (vOn && (read || !big));
     bOpen.hidden = read;
     bOpen.disabled = !canOpen;
     split.hidden = read && kind === "powerpoint";
     for (const b of [bLabels, bSpin, bPicture, bPicMenu, bReset]) b.disabled = !hasScene;
-    mRemove.hidden = read || !hasScene || kind !== "powerpoint";
+    for (const b of [bOpen, bLabels, bSpin, split, bReset]) if (vOn) b.hidden = true;
+    if (!vOn) for (const b of [bLabels, bSpin, bReset]) b.hidden = false;
+    mRemove.hidden = read || !hasScene || kind !== "powerpoint" || vOn;
+    mSpeed.hidden = mMeasure.hidden = vOn;
+    mWindow.hidden = mWinSize.hidden = !winAvailable;
+    for (const b of winButtons) b.setAttribute("aria-pressed", String(+b.dataset.winsize === winSize));
+    mVignette.hidden = !(vig.can && vigDraw);
+    mVignette.textContent = vig.on ? "Show the structure on the slide" : "Show as a vignette";
+    looks.row.hidden = bgs.row.hidden = !(vOn && vig.can && vigDraw);
+    for (const b of looks.buttons) b.setAttribute("aria-pressed", String(b.dataset.look === vig.look));
+    for (const b of bgs.buttons) b.setAttribute("aria-pressed", String(b.dataset.bg === vig.bg));
     mUpdate.hidden = kind !== "powerpoint" && kind !== "browser";
-    corner.hidden = !(hasScene && phase === "scene");
+    corner.hidden = !(hasScene && phase === "scene") || vOn;
     zoomIn.hidden = zoomOut.hidden = corner.hidden;
     if (corner.hidden) stopZoom();
     toggle.hidden = bar.hidden;
     const shown = !bar.hidden && barShown();
+    popoutBtn.hidden = !(winAvailable && hasScene && phase === "scene") || vOn;
+    root.dataset.popout = popoutBtn.hidden ? "" : "on";
+    popoutBtn.dataset.open = winOpen ? "on" : "";       // not a toggle: a second click does not close the window
     root.dataset.bar = shown ? "shown" : "";
     toggle.setAttribute("aria-pressed", String(shown));
     toggle.title = shown ? "Hide the toolbar" : "Show the toolbar";
@@ -315,8 +415,9 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     for (const b of group) b.style.opacity = String(op);
     const keep = root.dataset.bar === "shown" || focused(toggle);
     toggle.style.opacity = String(keep ? 1 : fadeOpacity(distanceTo(toggle)));
+    popoutBtn.style.opacity = String(focused(popoutBtn) ? 1 : fadeOpacity(popoutBtn.hidden ? Infinity : distanceTo(popoutFace)));
   }
-  for (const b of [corner, zoomIn, zoomOut, toggle]) { b.addEventListener("focus", fade); b.addEventListener("blur", fade); }
+  for (const b of [corner, zoomIn, zoomOut, toggle, popoutBtn]) { b.addEventListener("focus", fade); b.addEventListener("blur", fade); }
 
   let downAt = null, downId = null, moved = false;
   let lost = null;                    // {id, moved}: a press let go at a blur whose capture was kept
@@ -400,6 +501,7 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     if (key === lastSize) return;
     lastSize = key;
     emit("resize", { w: root.clientWidth, h: root.clientHeight, dpr });
+    if (vig.on) paint();            // a vignette box resized: the toolbar button may come or go
   };
   if (typeof win.ResizeObserver === "function") new win.ResizeObserver(sized).observe(root);
   win.addEventListener("resize", sized);
@@ -448,6 +550,15 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
       const size = ["s", "m", "l"].includes(c.measureSize) ? c.measureSize : "m";
       for (const b of measureButtons) b.setAttribute("aria-pressed", String(b.dataset.size === size));
       if (c.bar !== undefined) barEdit = c.bar !== false;
+      paint();
+    },
+    setWindow({ available = false, open = false, size = 80 } = {}) {
+      winAvailable = !!available; winOpen = !!open; winSize = [60, 80, 100].includes(size) ? size : 80;
+      paint();
+    },
+    setVignette({ on = false, look = "b", bg = "dark", can = false } = {}) {
+      if (!!on !== vig.on) barVignette = false;       // a vignette starts with the toolbar hidden (PowerPoint's picture)
+      vig = { on: !!on, look, bg, can: !!can };
       paint();
     },
     setInfo({ title = "", counts = null, version = null, offline = "", stored = false, kind: k = kind } = {}) {
@@ -528,7 +639,7 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
       raf = win.requestAnimationFrame(step);
       return () => { stopped = true; win.cancelAnimationFrame(raf); doc.removeEventListener("visibilitychange", away); };
     },
-    elements: { bar, menu, card, status, confirmBar, panel, input, corner, zoomIn, zoomOut, toggle },
+    elements: { bar, menu, card, status, confirmBar, panel, input, corner, zoomIn, zoomOut, toggle, popout: popoutBtn, vignette: vignetteEl },
   };
   paint();
   return api;

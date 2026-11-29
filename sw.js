@@ -1,12 +1,13 @@
 "use strict";
 
 const BUILD = {
- "version": "1.0.4",
- "build": "6abd678dc711",
- "cache": "bohrrito-viewer-6abd678dc711",
+ "version": "1.1.0",
+ "build": "7917c7d1cc31",
+ "cache": "bohrrito-viewer-7917c7d1cc31",
  "files": [
   "README.md",
   "css/viewer.css",
+  "css/window.css",
   "data/elements.json",
   "icons/icon-32.png",
   "icons/icon-64.png",
@@ -14,12 +15,14 @@ const BUILD = {
   "index.html",
   "install/bohrrito-viewer.xml",
   "js/addin/diagnostics.js",
+  "js/addin/handover.js",
   "js/addin/host.js",
   "js/addin/main.js",
   "js/addin/measure.js",
   "js/addin/overlays.js",
   "js/addin/pick.js",
   "js/addin/picture.js",
+  "js/addin/popout.js",
   "js/addin/scene_view.js",
   "js/addin/sheet.js",
   "js/addin/startup.js",
@@ -27,6 +30,10 @@ const BUILD = {
   "js/addin/sw_register.js",
   "js/addin/ui.js",
   "js/addin/version.js",
+  "js/addin/vignette.js",
+  "js/addin/window_main.js",
+  "js/addin/window_ui.js",
+  "js/addin/window_view.js",
   "js/core/app.js",
   "js/core/legacy_names.js",
   "js/features/topology/meshes.js",
@@ -54,7 +61,8 @@ const BUILD = {
   "js/render/shaders/post.js",
   "js/render/styles.js",
   "js/render/viewer.js",
-  "sample/example.bohrview"
+  "sample/example.bohrview",
+  "window.html"
  ],
  "officeHosts": [
   "appsforoffice.microsoft.com"

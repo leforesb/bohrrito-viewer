@@ -5,6 +5,10 @@ export const MAX_PIECES = 12;
 export const LABEL_MODES = Object.freeze(["off", "heavy", "all"]);
 export const SPIN_SPEEDS = Object.freeze([5, 10, 20]);
 export const MEASURE_SIZES = Object.freeze(["s", "m", "l"]);
+export const WINDOW_SIZES = Object.freeze([60, 80, 100]);
+export const DEFAULT_WINDOW_SIZE = 80;
+export const VIGNETTE_LOOKS = Object.freeze(["b", "logo", "view", "xyz"]);
+export const VIGNETTE_BGS = Object.freeze(["dark", "white"]);
 export const pieceKey = (i) => `bv1.p.${i}`;
 
 export class StorageError extends Error {
@@ -26,6 +30,18 @@ const isInt = (v) => Number.isInteger(v) && v >= 0;
 const finiteList = (a, n) => Array.isArray(a) && a.length === n && a.every((v) => typeof v === "number" && Number.isFinite(v));
 const errText = (e) => String(e?.message ?? e ?? "unknown error").slice(0, 200);
 
+const points = (x) => typeof x === "number" && Number.isFinite(x) && x > 0 && x < 10000;
+export function cleanVignette(v) {
+  const o = v && typeof v === "object" ? v : {};
+  const f = o.full && typeof o.full === "object" ? o.full : null;
+  return {
+    on: o.on === true,
+    look: VIGNETTE_LOOKS.includes(o.look) ? o.look : "b",
+    bg: VIGNETTE_BGS.includes(o.bg) ? o.bg : "dark",
+    full: f && points(f.width) && points(f.height) ? { width: f.width, height: f.height } : null,
+  };
+}
+
 export function cleanView(v) {
   if (!v || typeof v !== "object") return null;
   const c = v.camera;
@@ -44,6 +60,8 @@ export function cleanView(v) {
     spin: { on: spin.on === true, speed: SPIN_SPEEDS.includes(spin.speed) ? spin.speed : 10 },
     measureSize: MEASURE_SIZES.includes(v.measureSize) ? v.measureSize : "m",
     bar: v.bar !== false,
+    windowSize: WINDOW_SIZES.includes(v.windowSize) ? v.windowSize : DEFAULT_WINDOW_SIZE,
+    vignette: cleanVignette(v.vignette),
   };
 }
 

@@ -1,8 +1,9 @@
 export const REQUIREMENT_SETS = Object.freeze([
   ["PowerPointApi", "1.1"], ["PowerPointApi", "1.2"], ["PowerPointApi", "1.3"], ["PowerPointApi", "1.4"],
   ["PowerPointApi", "1.5"], ["PowerPointApi", "1.6"], ["PowerPointApi", "1.7"], ["PowerPointApi", "1.8"],
-  ["ImageCoercion", "1.1"], ["ActiveView", "1.1"],
+  ["ImageCoercion", "1.1"], ["ActiveView", "1.1"], ["DialogApi", "1.1"], ["DialogApi", "1.2"], ["DialogOrigin", "1.1"],
 ]);
+export const DIALOG_ANSWER_MS = 60_000;
 
 const errText = (e) => String(e?.message ?? e ?? "unknown error").slice(0, 200);
 const pt = (v) => (Number.isFinite(v) ? String(Math.round(v * 10) / 10) : "?");
@@ -54,13 +55,54 @@ function clipboardOf(env) {
 const emptyCalls = () => ({
   activeView: "not asked", viewEvent: "not registered", save: "not used yet", refresh: "not used yet",
   selectedFrame: "not asked", insertImage: "not used yet", copyImage: "not used yet", goToSlide: "not used yet",
+  dialog: "not used yet", ownShape: "not used yet",
 });
+
+function browserDialog(env, calls) {
+  const canOpen = typeof env.open === "function";
+  return {
+    info: { available: canOpen, messages: canOpen, reason: canOpen ? "a browser window (window.open)" : "window.open is missing" },
+    open(url, { size = 80 } = {}) {
+      if (!canOpen) return Promise.reject(Object.assign(new Error("window.open is missing"), { code: "missing" }));
+      const scr = env.screen || {};
+      const w = Math.round(((scr.availWidth || 1280) * size) / 100), h = Math.round(((scr.availHeight || 800) * size) / 100);
+      let win = null;
+      try { win = env.open(url, "_blank", `popup=yes,width=${w},height=${h}`); } catch (_) { win = null; }
+      if (!win) { calls.dialog = "window.open refused"; return Promise.reject(Object.assign(new Error("The browser blocked the window."), { code: "blocked" })); }
+      calls.dialog = `opened (browser window, ${size} %)`;
+      const origin = env.location?.origin;
+      const onMsg = new Set(), onEnd = new Set();
+      let closedByUs = false, poll = null;
+      const listen = (e) => {
+        if (e.source !== win || (origin && e.origin !== origin) || typeof e.data !== "string") return;
+        for (const fn of [...onMsg]) { try { fn(e.data); } catch (err) { console.error("window message", err); } }
+      };
+      env.addEventListener?.("message", listen);
+      const stop = () => { env.removeEventListener?.("message", listen); if (poll != null) env.clearInterval?.(poll); poll = null; };
+      poll = env.setInterval?.(() => {
+        if (!win.closed) return;
+        stop();
+        if (!closedByUs) for (const fn of [...onEnd]) { try { fn(12006); } catch (_) { /* display only */ } }
+      }, 500) ?? null;
+      return Promise.resolve({
+        send(text) { try { win.postMessage(text, origin || "*"); return true; } catch (_) { return false; } },
+        close() { closedByUs = true; stop(); try { win.close(); } catch (_) { /* gone */ } },
+        onMessage(fn) { onMsg.add(fn); },
+        onClosed(fn) { onEnd.add(fn); },
+      });
+    },
+  };
+}
 
 function browserHost(env) {
   const calls = emptyCalls();
   const clip = clipboardOf(env);
+  const dlg = browserDialog(env, calls);
   return {
     kind: "browser", problem: null, settings: memorySettings(), view: "edit",
+    dialog: dlg.info,
+    openDialog: (url, opts) => dlg.open(url, opts),
+    resizeOwnShape: async () => ({ ok: false, reason: "not in PowerPoint" }),
     onViewChanged: () => () => {},
     selectedFrame: async () => null,
     insertImage: async () => { throw new Error("not in PowerPoint"); },
@@ -68,7 +110,7 @@ function browserHost(env) {
       try { await clip.write(blob); calls.copyImage = "succeeded"; } catch (e) { calls.copyImage = `failed: ${errText(e)}`; throw e; }
     },
     goToSlide: async () => false,
-    info: () => ({ kind: "browser", problem: null, officeHost: null, platform: null, version: null, view: "edit", viewSource: "browser", sets: {}, calls: { ...calls }, saveMs: null, clipboard: clip.ok }),
+    info: () => ({ kind: "browser", problem: null, officeHost: null, platform: null, version: null, view: "edit", viewSource: "browser", sets: {}, calls: { ...calls }, saveMs: null, clipboard: clip.ok, dialog: dlg.info }),
   };
 }
 
@@ -76,12 +118,15 @@ function unavailableHost(problem, detail = "") {
   const calls = emptyCalls();
   return {
     kind: "powerpoint", problem, detail, settings: null, view: "read",
+    dialog: { available: false, messages: false, reason: "PowerPoint is not available" },
+    openDialog: async () => { throw Object.assign(new Error("PowerPoint is not available"), { code: "missing" }); },
+    resizeOwnShape: async () => ({ ok: false, reason: "PowerPoint is not available" }),
     onViewChanged: () => () => {},
     selectedFrame: async () => null,
     insertImage: async () => { throw new Error("PowerPoint is not available"); },
     copyImage: async () => { throw new Error("PowerPoint is not available"); },
     goToSlide: async () => false,
-    info: () => ({ kind: "powerpoint", problem, officeHost: null, platform: null, version: null, view: "read", viewSource: "unknown", sets: {}, calls: { ...calls }, saveMs: null, clipboard: false }),
+    info: () => ({ kind: "powerpoint", problem, officeHost: null, platform: null, version: null, view: "read", viewSource: "unknown", sets: {}, calls: { ...calls }, saveMs: null, clipboard: false, dialog: { available: false, messages: false, reason: "PowerPoint is not available" } }),
   };
 }
 
@@ -209,6 +254,143 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
     }
   };
 
+  const ui = O.context.ui;
+  const hasDialog = !!ui && typeof ui.displayDialogAsync === "function";
+  const set11 = supported("DialogApi", "1.1"), set12 = supported("DialogApi", "1.2");
+  host.dialog = !hasDialog ? { available: false, messages: false, reason: "Office.context.ui.displayDialogAsync is missing" }
+    : set11 === false ? { available: false, messages: false, reason: "DialogApi 1.1 is not supported" }
+      : { available: true, messages: set12 !== false, reason: set12 === false ? "DialogApi 1.2 is not supported: no messages to the window (shared storage only)" : "Office dialog (DialogApi 1.1, messages: DialogApi 1.2)" };
+  host.openDialog = (url, { size = 80 } = {}) => new Promise((resolve, reject) => {
+    if (!host.dialog.available) { reject(Object.assign(new Error(host.dialog.reason), { code: "missing" })); return; }
+    let abs = url;
+    try { abs = new URL(url, env.location?.href).href; } catch (_) { abs = url; }
+    const pct = Math.max(10, Math.min(100, Number(size) || 80));
+    const opts = { width: pct, height: pct, displayInIframe: true };
+    const ET = O.EventType || {};
+    let answered = false, late = false;
+    const limit = env.setTimeout(() => {
+      if (answered) return;
+      late = true;
+      calls.dialog = "failed (timeout): no answer from Office";
+      reject(Object.assign(new Error(`no answer from Office in ${Math.round(DIALOG_ANSWER_MS / 1000)} s`), { code: "timeout" }));
+    }, DIALOG_ANSWER_MS);
+    try {
+      ui.displayDialogAsync(abs, opts, (r) => {
+        answered = true;
+        env.clearTimeout(limit);
+        if (late) { try { r?.value?.close?.(); } catch (_) { /* gone */ } return; }
+        if (!r || !(r.status === "succeeded" || r.status === 0) || !r.value) {
+          const code = r?.error?.code ?? "failed";
+          calls.dialog = `failed (${code}): ${errText(r?.error ?? "failed")}`;
+          reject(Object.assign(new Error(errText(r?.error ?? "failed")), { code }));
+          return;
+        }
+        const d = r.value;
+        calls.dialog = `opened (${pct} %)`;
+        const onMsg = new Set(), onEnd = new Set();
+        let closed = false;
+        try {
+          d.addEventHandler(ET.DialogMessageReceived ?? "dialogMessageReceived", (arg) => {
+            const m = arg?.message;
+            if (typeof m !== "string") return;
+            for (const fn of [...onMsg]) { try { fn(m); } catch (e) { console.error("dialog message", e); } }
+          });
+          d.addEventHandler(ET.DialogEventReceived ?? "dialogEventReceived", (arg) => {
+            if (closed) return;
+            closed = true;
+            calls.dialog = `closed (${arg?.error ?? "?"})`;
+            for (const fn of [...onEnd]) { try { fn(arg?.error ?? null); } catch (_) { /* display only */ } }
+          });
+        } catch (e) { calls.dialog = `opened; events failed: ${errText(e)}`; }
+        resolve({
+          send(text) {
+            if (!host.dialog.messages || typeof d.messageChild !== "function") return false;
+            try { d.messageChild(text); return true; } catch (e) { calls.dialog = `messageChild failed: ${errText(e)}`; return false; }
+          },
+          close() { closed = true; try { d.close(); } catch (_) { /* gone */ } calls.dialog = "closed by the viewer"; },
+          onMessage(fn) { onMsg.add(fn); },
+          onClosed(fn) { onEnd.add(fn); },
+        });
+      });
+    } catch (e) {
+      answered = true;
+      env.clearTimeout(limit);
+      calls.dialog = `failed: ${errText(e)}`;
+      reject(Object.assign(e instanceof Error ? e : new Error(errText(e)), { code: e?.code ?? "failed" }));
+    }
+  });
+
+  let ownId = null;
+  host.resizeOwnShape = async ({ width, height } = {}, { expect = null } = {}) => {
+    const fail = (reason, before = null) => { calls.ownShape = `failed: ${reason}`; return before ? { ok: false, reason, before } : { ok: false, reason }; };
+    const run = env.PowerPoint?.run;
+    if (typeof run !== "function") return fail("PowerPoint.run is missing");
+    if (supported("PowerPointApi", "1.5") === false) return fail("PowerPointApi 1.5 is not supported");
+    if (!(width > 0 && height > 0)) return fail("no size");
+    const appType = env.PowerPoint?.ShapeType?.contentApp ?? "ContentApp";
+    const holderType = env.PowerPoint?.ShapeType?.placeholder ?? "Placeholder";
+    const aspect = env.innerWidth > 0 && env.innerHeight > 0 ? env.innerWidth / env.innerHeight : null;
+    const sameAspect = (s) => !!aspect && s.width > 0 && s.height > 0 && Math.abs(s.width / s.height / aspect - 1) <= 0.02;
+    const expected = (s) => !expect || (Math.abs(s.width - expect.width) <= 1 && Math.abs(s.height - expect.height) <= 1) || sameAspect(s);
+    let found = null;              // the size before, once the shape is chosen (kept for a late answer)
+    try {
+      const r = await limited(env, run.call(env.PowerPoint, async (ctx) => {
+        const slides = ctx.presentation.getSelectedSlides();
+        slides.load("items");
+        const sel = ctx.presentation.getSelectedShapes();
+        sel.load("items/id");
+        await ctx.sync();
+        if (!slides.items.length) return { reason: "no slide is selected" };
+        const lists = slides.items.map((sl) => { const sh = sl.shapes; sh.load("items/id,items/type,items/left,items/top,items/width,items/height"); return sh; });
+        await ctx.sync();
+        const all = lists.flatMap((sh) => sh.items);
+        let apps = all.filter((s) => s.type === appType);
+        if (!apps.length && supported("PowerPointApi", "1.8") === true) {
+          const holders = all.filter((s) => s.type === holderType);
+          if (holders.length) {
+            try {
+              const fmts = holders.map((s) => { const f = s.placeholderFormat; f.load("containedType"); return f; });
+              await ctx.sync();
+              apps = holders.filter((s, i) => fmts[i].containedType === appType);
+            } catch (_) { apps = []; }
+          }
+        }
+        if (ownId) {
+          const mine = apps.find((s) => s.id === ownId);
+          if (!mine) return { reason: "the slide of this viewer is not selected" };
+          return resize(mine, "found before", apps.length);
+        }
+        if (!apps.length) return { reason: slides.items.length > 1 ? "no add-in shape on the selected slides" : "no add-in shape on this slide" };
+        const selected = new Set(sel.items.map((s) => s.id));
+        let mine = null, how = "";
+        if (apps.length === 1) { mine = apps[0]; how = "the only add-in shape"; }
+        if (!mine) { const chosen = apps.filter((s) => selected.has(s.id)); if (chosen.length === 1) { mine = chosen[0]; how = "the selected one"; } }
+        if (!mine) {
+          const same = apps.filter(sameAspect);
+          if (same.length === 1) { mine = same[0]; how = "of the page's shape"; }
+        }
+        if (!mine) return { reason: `${apps.length} add-in shapes on ${slides.items.length > 1 ? "the selected slides" : "this slide"}; select this one first` };
+        if (!expected(mine)) return { reason: "the add-in shape on this slide is not this viewer (another slide selected?)" };
+        return resize(mine, how, apps.length);
+
+        async function resize(shape, why, count) {
+          const before = { left: +shape.left, top: +shape.top, width: +shape.width, height: +shape.height };
+          found = before;
+          shape.width = width;
+          shape.height = height;
+          await ctx.sync();
+          return { id: shape.id, before, how: why, count };
+        }
+      }), 8000, "no answer from PowerPoint in 8 s");
+      if (!r || r.reason) return fail(r?.reason ?? "no answer");
+      ownId = r.id;
+      calls.ownShape = `resized ${pt(r.before.width)} × ${pt(r.before.height)} → ${pt(width)} × ${pt(height)} pt (${r.how}; ${r.count} add-in shape${r.count === 1 ? "" : "s"})`;
+      return { ok: true, before: r.before, after: { width, height } };
+    } catch (e) {
+      return fail(errText(e), found);
+    }
+  };
+
   host.info = () => {
     const d = O.context.diagnostics || {};
     const sets = {};
@@ -219,7 +401,7 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
       platform: String(d.platform ?? ready?.platform ?? O.context.platform ?? "") || null,
       version: String(d.version ?? "") || null,
       view: host.view, viewSource, sets, calls: { ...calls }, saveMs, clipboard: clip.ok,
-      readyMs, refreshAvailable: typeof raw.refreshAsync === "function",
+      readyMs, refreshAvailable: typeof raw.refreshAsync === "function", dialog: { ...host.dialog },
     };
   };
 

@@ -15,6 +15,9 @@ import { renderPicture, placePicture } from "./picture.js";
 import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS } from "./ui.js";
 import { collectReport, reportText } from "./diagnostics.js";
 import { createOfflineCopy } from "./sw_register.js";
+import { createPopout } from "./popout.js";
+import { encode, decode, splitText, newToken, hex8, createStore, PIECE_CHARS } from "./handover.js";
+import { vignetteSvg, vignetteBackground, VIGNETTE_PT, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
 
 const root = document.getElementById("bv-frame");
 const canvas = document.getElementById("bv-canvas");
@@ -27,6 +30,8 @@ viewer.overlay.setNotice(null);
 const storage = createStorage({ bytesToBase64: codec.bytesToBase64, base64ToBytes: codec.base64ToBytes, crc32: codec.crc32, maxFileBytes: codec.LIMITS.maxFileBytes });
 const offline = createOfflineCopy({ swUrl: "sw.js" });
 const version = { VERSION, BUILD };
+let handoverStore = null;
+try { handoverStore = createStore({ indexedDB: window.indexedDB ?? null }); } catch (_) { handoverStore = null; }
 
 const controller = start({
   query, detectHost, codec, storage, viewText, viewer, G, version, offline,
@@ -34,7 +39,15 @@ const controller = start({
   pick: { projectPlan, hitCp, nextPicks }, measureLabel, sheetOf, installOverlays,
   spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS },
   renderPicture, placePicture,
-  ui: createUi(root, { canvas, createSheet }),
+  ui: createUi(root, {
+    canvas, createSheet,
+    vignette: { svg: vignetteSvg, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) },
+  }),
+  vignettePt: VIGNETTE_PT,
+  popout: (host, events) => createPopout({
+    host, events, store: handoverStore, bytesToBase64: codec.bytesToBase64, crc32: codec.crc32,
+    handover: { encode, decode, splitText, newToken, hex8, PIECE_CHARS },
+  }),
   fetchBytes: async (path) => {
     const r = await fetch(path, { cache: "no-cache" });
     if (!r.ok) throw new Error(`not found (${r.status})`);

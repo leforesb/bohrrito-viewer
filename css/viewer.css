@@ -80,6 +80,7 @@ body {
 /* hidden unless the round button in the top-right corner shows it (the slide show starts without it) */
 .bv-frame:not([data-bar="shown"]) .bv-bar { transform: translateY(-100%); opacity: 0; pointer-events: none; }
 .bv-bar { padding-right: 36px; }
+.bv-frame[data-popout="on"] .bv-bar { padding-left: 46px; }
 .bv-split { display: inline-flex; }
 .bv-split .bv-btn:first-child { border-radius: 4px 0 0 4px; }
 .bv-split .bv-btn:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
@@ -126,6 +127,60 @@ body {
 .bv-toggle:hover { background: #eef2f7; }
 .bv-toggle:focus-visible { outline: 2px solid #1f5fd6; outline-offset: 1px; }
 .bv-toggle[aria-pressed="true"] { background: #dbe7fb; border-color: #1f5fd6; }
+
+/* the window button, top left: a 24 px face in a hit area that reaches the corner (slide show clicks land offset
+   towards the corner); it fades in as the pointer comes near the face (ui.js) */
+.bv-popout {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 25;
+  width: 44px;
+  height: 40px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.bv-popout-face {
+  position: absolute;
+  left: 6px;
+  top: 3px;
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #ffffff;
+  border: 1px solid #c3cad4;
+  border-radius: 12px;
+}
+.bv-popout:hover .bv-popout-face { background: #eef2f7; }
+.bv-popout:focus-visible { outline: none; }
+.bv-popout:focus-visible .bv-popout-face { outline: 2px solid #1f5fd6; outline-offset: 1px; }
+.bv-popout[data-open="on"] .bv-popout-face { background: #dbe7fb; border-color: #1f5fd6; }
+
+/* the vignette: the icon over the whole frame, edge to edge (no margin, no radius, no border); the frame and the
+   page take its background too (ui.js), so no other colour can show at any box size */
+.bv-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  cursor: pointer;
+  line-height: 0;
+  outline: none;          /* no focus ring: it would be a border round the icon (and in PowerPoint's picture) */
+}
+.bv-vignette > svg { display: block; width: 100%; height: 100%; }
+.bv-frame[data-vignette="on"] #bv-canvas { display: none; }
 
 /* ---------------------------------------------------------------------------------------------- menus */
 .bv-menu {

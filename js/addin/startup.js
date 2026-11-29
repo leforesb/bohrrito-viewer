@@ -10,6 +10,8 @@ export const STALL_MS = 250;
 export const BASE_SAMPLES = 10;
 export const SPIN_ON_WAIT_MS = 400;   // Spin switched on: still this long first (gives the display's frame rate), then the ease-in
 export const LIFECYCLE_MAX = 30;
+const LOOKS = ["b", "logo", "view", "xyz"], BGS = ["dark", "white"], WINDOW_SIZES = [60, 80, 100];
+const SMALL_BOX_PX = [120, 90];       // a box smaller than this (CSS px) cannot show the structure usefully
 
 export function slowFrameMs(baseMs) {
   return Number.isFinite(baseMs) && baseMs > 0 ? Math.max(SLOW_FRAME_MS, SLOW_FACTOR * baseMs) : SLOW_FRAME_MS;
@@ -38,6 +40,10 @@ export const MESSAGES = Object.freeze({
   replace: "Replace the structure in this viewer?",
   remove: "Remove the structure from this slide?",
   removed: "Removed — save the presentation to keep the change.",
+  noShrink: "The viewer could not change the size of its box",
+  noGrow: "The viewer could not give its box its size back",
+  dragCorner: "Drag a corner of the viewer's box to make it larger.",
+  windowFailed: "The window could not be loaded: open it again.",
   saving: "Saving in the slide…",
   saved: "Saved in this slide — save the presentation to keep it.",
   notBohrview: "This is not a Bohrrito view file.",
@@ -126,11 +132,20 @@ export function start(deps) {
     labels: "off", spin: S.spinState(), picks: [], cp: null, measure: null, message: "", measureSize: "m", bar: true,
     fileInput: "not used yet", picture: "not used yet",
     spinQuality: { frames: "still", at: null, intervals: null, baseMs: null, slowMs: SLOW_FRAME_MS, supersample: null }, lifecycle: [],
+    windowSize: 80, window: "closed", windowText: "not available",
+    vignette: { on: false, look: "b", bg: "dark", full: null },
   };
+  let popout = null;
+  let sceneBytes = null;            // the file of the scene shown (or kept as a vignette): handed to the window
+  let sceneTitle = "";
+  let heldView = null;              // {camera, view} kept aside while the slide shows the vignette
+  let heldScene = null;             // the unpacked scene kept aside (null after a start as a vignette)
+  let vigBusy = false;
   let host = null;
   let busy = false;                 // an open / remove / picture is running
   let savedText = "";               // the bv1.view text in the slide
   let dirty = false, down = false, saving = false, slowSave = false, idleTimer = null;
+  let saveAgain = null;             // a save asked for while one was being written: null | "any" | "own"
   let changes = 0;                  // counts the user's changes (a change during a save stays a change)
   let stopTicker = null;
   let swStarted = false;
@@ -150,13 +165,19 @@ export function start(deps) {
   const say = (text, opts) => { state.message = text; ui.message(text, opts); };
   const redraw = () => { try { viewer.overlay?.requestDraw?.(); } catch (_) { /* no overlay */ } };
   const canOpen = () => !!host && !host.problem && state.view === "edit" && state.phase !== "loading" && state.phase !== "waiting";
-  const canSaveView = () => !!host && host.kind === "powerpoint" && !host.problem && state.view === "edit" && !!state.handle && state.stored;
+  const canSaveView = () => !!host && host.kind === "powerpoint" && !host.problem && state.view === "edit" && state.stored
+    && !!state.sceneId && (!!state.handle || (state.vignette.on && !!heldView));
+  const windowAvailable = () => !!popout && !!host?.dialog?.available;
 
   function controls() {
     ui.setControls({
       view: state.view, kind: state.kind, hasScene: !!state.handle, canOpen: canOpen(), labels: state.labels,
       spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, bar: state.bar,
     });
+    state.window = popout?.isOpen() ? "open" : "closed";
+    ui.setWindow({ available: windowAvailable() && state.phase === "scene" && !!sceneBytes, open: state.window === "open", size: state.windowSize });
+    const canVignette = state.vignette.on || (!!state.handle && host?.kind === "powerpoint" && windowAvailable());
+    ui.setVignette({ ...state.vignette, can: state.view === "edit" && state.phase === "scene" && canVignette });
   }
   let phaseText = "";
   function setPhase(phase, text = "", problem = null) {
@@ -171,7 +192,7 @@ export function start(deps) {
     let counts = null;
     if (h) { try { counts = codec.sceneStats(h.scene); } catch (_) { counts = null; } }
     ui.setInfo({
-      title: h?.scene?.title || "", counts, version: deps.version || null,
+      title: h?.scene?.title || sceneTitle || "", counts, version: deps.version || null,
       offline: deps.offline ? deps.offline.statusText() : "not available here",
       stored: state.stored, kind: state.kind,
     });
@@ -184,10 +205,13 @@ export function start(deps) {
     redraw();
   }
   function disposeScene() {
+    closeWindow();
     clearPicks();
     if (state.handle) { try { state.handle.dispose(); } catch (e) { console.error("dispose", e); } }
     state.handle = null; state.sceneId = null; state.stored = false; state.verified = null;
     savedText = ""; dirty = false; baseView = null;
+    sceneBytes = null; sceneTitle = ""; heldView = null; heldScene = null;
+    state.vignette = { ...state.vignette, on: false, full: null };
     setSpin(S.spinState({ on: false, speed: state.spin.speed }));
   }
   function fitNow() {
@@ -198,6 +222,7 @@ export function start(deps) {
     disposeScene();
     state.handle = deps.applyScene(viewer, scene, { id });
     state.sceneId = id;
+    sceneTitle = scene.title || "";
     state.stored = stored;
     state.verified = stored ? true : null;       // read from the slide: its length and checksum were right
     state.labels = "off";
@@ -273,16 +298,22 @@ export function start(deps) {
     redraw();
     return true;
   }
+  function cameraNow() {
+    if (state.handle) { const vs = state.handle.viewState(); return { camera: vs.camera, view: vs.view }; }
+    return heldView;
+  }
   function currentView() {
-    const vs = state.handle.viewState();
+    const cv = cameraNow();
     return {
-      scene: state.sceneId, camera: vs.camera, view: vs.view, labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed },
-      measureSize: state.measureSize, bar: state.bar,
+      scene: state.sceneId, camera: cv.camera, view: cv.view, labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed },
+      measureSize: state.measureSize, bar: state.bar, windowSize: state.windowSize,
+      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, full: state.vignette.full },
     };
   }
-  async function saveViewNow() {
+  async function saveViewNow({ own = false } = {}) {
     if (idleTimer != null) { T.clearTimeout(idleTimer); idleTimer = null; }
-    if (!canSaveView() || down || saving || busy) return false;
+    if (saving) { if (saveAgain !== "own") saveAgain = own ? "own" : "any"; return false; }
+    if (!canSaveView() || down || busy || (vigBusy && !own)) return false;
     const view = currentView();
     const text = deps.viewText(view);
     if (!text || text === savedText) { dirty = false; return false; }
@@ -298,6 +329,11 @@ export function start(deps) {
       if (changes === gen) dirty = false;          // a change during the write stays one
       ok = true;
     } else say(`PowerPoint did not keep the view (${r.error}).`, { kind: "error" });
+    if (saveAgain) {
+      const again = saveAgain === "own";
+      saveAgain = null;
+      if (dirty) ok = (await saveViewNow({ own: again })) || ok;
+    }
     return ok;
   }
   function touch() {
@@ -312,6 +348,8 @@ export function start(deps) {
     state.labels = v.labels;
     state.measureSize = v.measureSize || "m";
     state.bar = v.bar !== false;
+    state.windowSize = WINDOW_SIZES.includes(v.windowSize) ? v.windowSize : 80;
+    if (v.vignette) state.vignette = { ...v.vignette, on: false, full: null };
     setSpin(S.spinState(v.spin));
     fitNow();
     savedText = deps.viewText(currentView());
@@ -338,6 +376,8 @@ export function start(deps) {
       }
       const id = storage.newId();
       show(scene, id, { stored: false });
+      sceneBytes = bytes;
+      controls();
       if (host.kind !== "powerpoint") { say("", {}); return { ok: true, stored: false }; }
       say(MESSAGES.saving, { kind: "info", sticky: true });
       let r;
@@ -417,6 +457,130 @@ export function start(deps) {
       state.spin = S.spinRelease(state.spin);
       busy = false;
     }
+  }
+
+  function windowMeta() {
+    const cv = cameraNow();
+    return {
+      mode: state.view, title: sceneTitle, camera: cv?.camera ?? null, view: cv?.view ?? null, labels: state.labels,
+      spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, picks: [...state.picks],
+      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg },
+    };
+  }
+  async function openWindow() {
+    if (!windowAvailable() || state.phase !== "scene" || !sceneBytes || !cameraNow()) return { ok: false };
+    if (popout.isOpen()) return { ok: false, code: "open" };     // one window: a second click brings nothing new
+    note("window", { what: "open" });
+    const r = await popout.open({ bytes: sceneBytes, meta: windowMeta(), size: state.windowSize });
+    if (!r.ok && r.code !== "open" && r.text) say(r.text, { kind: "error" });
+    controls();
+    return r;
+  }
+  function closeWindow() {
+    if (popout?.isOpen()) { popout.close(); note("window", { what: "closed by the viewer" }); }
+  }
+  const windowEvents = {
+    onLoaded: () => { note("window", { what: "shown" }); controls(); },
+    onClosed: (why) => {
+      note("window", { what: `closed (${why})` });
+      controls();
+      if (why === "failed") say(MESSAGES.windowFailed, { kind: "error" });
+    },
+    onKey: (dir) => { controls(); if (state.view === "read") goTo(dir); },
+    onProblem: (text) => { note("window", { what: "problem" }); controls(); say(text, { kind: "error" }); },
+    onVignette: ({ action, look, bg } = {}) => {
+      if (state.view !== "edit") return;
+      if (action === "off") { closeWindow(); setVignette(false); } else setVignetteLook({ look, bg });
+    },
+  };
+
+  function hideScene() {
+    clearPicks();
+    if (stopTicker) { stopTicker(); stopTicker = null; }
+    if (state.handle) { try { state.handle.dispose(); } catch (e) { console.error("dispose", e); } }
+    state.handle = null;
+    redraw();
+  }
+  function showHeld(scene) {
+    state.handle = deps.applyScene(viewer, scene, { id: state.sceneId });
+    if (heldView) state.handle.setView(heldView.camera, heldView.view);
+    fitNow();
+    baseView = copyView(state.handle.viewState());
+    heldView = null; heldScene = null;
+    setSpin(S.spinState({ on: state.spin.on, speed: state.spin.speed }));
+    state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
+    try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
+    redraw();
+  }
+  const vignettePt = Number.isFinite(deps.vignettePt) && deps.vignettePt > 0 ? deps.vignettePt : 36;
+  async function setVignette(on) {
+    if (vigBusy || busy || !host || state.view !== "edit" || state.phase !== "scene") return false;
+    if (!!on === state.vignette.on) return false;
+    vigBusy = true;
+    try {
+      closeWindow();
+      if (on) {
+        if (!state.handle) return false;
+        heldView = state.spin.on && !dirty && baseView ? copyView(baseView) : cameraNow();
+        heldScene = state.handle.scene;
+        hideScene();
+        state.vignette = { ...state.vignette, on: true, full: null };
+        controls();
+        let r = { ok: false, reason: "not in PowerPoint" };
+        if (host.kind === "powerpoint") {
+          try { r = await host.resizeOwnShape({ width: vignettePt, height: vignettePt }); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
+          if (!r.ok) say(`${MESSAGES.noShrink} (${r.reason}): the vignette fills the box as it is.`, { kind: "info" });
+        }
+        const before = r.ok || r.before ? r.before : null;
+        if (before && before.width > 0 && before.height > 0) state.vignette = { ...state.vignette, full: { width: before.width, height: before.height } };
+        note("vignette", { on: true, resized: !!r.ok });
+      } else {
+        const full = state.vignette.full;
+        let scene = heldScene;
+        if (!scene) {
+          try { scene = await codec.unpackScene(sceneBytes); } catch (e) { say(storedProblemText(e), { kind: "error", sticky: true }); return false; }
+        }
+        let resized = false;
+        if (full && host.kind === "powerpoint") {
+          let r;
+          try { r = await host.resizeOwnShape(full, { expect: { width: vignettePt, height: vignettePt } }); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
+          resized = !!r.ok;
+          if (!r.ok) say(`${MESSAGES.noGrow} (${r.reason}): drag its corner to make it larger.`, { kind: "info" });
+        } else if (host.kind === "powerpoint") {
+          const [w, h] = ui.frameSize();
+          if (w < SMALL_BOX_PX[0] || h < SMALL_BOX_PX[1]) say(MESSAGES.dragCorner, { kind: "info" });
+        }
+        state.vignette = { ...state.vignette, on: false, full: null };
+        showHeld(scene);
+        note("vignette", { on: false, resized });
+      }
+      controls();
+      info();
+      markDirty();
+      await saveViewNow({ own: true });
+      return true;
+    } finally { vigBusy = false; }
+  }
+  function setVignetteLook({ look, bg } = {}) {
+    const next = { ...state.vignette, look: LOOKS.includes(look) ? look : state.vignette.look, bg: BGS.includes(bg) ? bg : state.vignette.bg };
+    if (next.look === state.vignette.look && next.bg === state.vignette.bg) return;
+    state.vignette = next;
+    controls();
+    popout?.sendVignette?.(state.vignette);
+    if (state.view === "edit") { markDirty(); saveViewNow(); }
+  }
+  function startAsVignette(r, v) {
+    state.sceneId = r.id; state.stored = true; state.verified = true;
+    sceneBytes = r.bytes; sceneTitle = r.title || "";
+    heldView = { camera: v.camera, view: v.view }; heldScene = null;
+    state.labels = v.labels; state.measureSize = v.measureSize || "m"; state.bar = v.bar !== false;
+    state.windowSize = WINDOW_SIZES.includes(v.windowSize) ? v.windowSize : 80;
+    state.spin = S.spinState(v.spin);
+    state.vignette = { ...v.vignette, on: true };
+    savedText = deps.viewText(currentView());
+    note("view-restored", { vignette: true });
+    setPhase("scene");
+    info();
   }
 
   function selectCp(index) {
@@ -516,6 +680,7 @@ export function start(deps) {
   });
   ui.on("remove", () => { remove(); });
   ui.on("diagnostics", async () => {
+    state.windowText = popout ? popout.info() : `not available (${host?.dialog?.reason ?? "no dialog API"})`;
     let text;
     try { text = await deps.report({ host, state, version: deps.version, query: deps.query }); } catch (e) { text = `The report could not be made (${String(e?.message ?? e)}).`; }
     ui.showReport("Diagnostics", text);
@@ -530,6 +695,18 @@ export function start(deps) {
     try { deps.offline?.status?.().then(() => info(), () => {}); } catch (_) { /* no status */ }
   });
   ui.on("sheet-closed", () => { state.cp = null; redraw(); });
+  ui.on("window", () => { openWindow(); });
+  ui.on("window-size", ({ size } = {}) => {
+    if (!WINDOW_SIZES.includes(size) || size === state.windowSize) return;
+    state.windowSize = size;
+    controls(); touch();
+  });
+  ui.on("vignette", ({ on } = {}) => { setVignette(on !== false); });
+  ui.on("vignette-look", ({ look, bg } = {}) => { setVignetteLook({ look, bg }); });
+  ui.on("vignette-click", () => {
+    if (!windowAvailable() && state.view === "edit" && state.vignette.on) { setVignette(false); return; }
+    openWindow();
+  });
   ui.on("resize", ({ w, h, dpr } = {}) => { note("resize", { w, h, dpr }); fitNow(); });
   ui.on("lifecycle", ({ type, ...detail } = {}) => { if (type) note(type, detail); });
   ui.on("pointer-down", () => { down = true; state.spin = S.spinHold(state.spin); });
@@ -571,6 +748,8 @@ export function start(deps) {
     });
     state.kind = host.kind;
     state.view = host.view === "read" ? "read" : "edit";
+    try { popout = deps.popout && !host.problem ? deps.popout(host, windowEvents) : null; } catch (e) { console.error("popout", e); popout = null; }
+    state.windowText = popout ? "not opened yet" : `not available (${host.dialog?.reason ?? "no dialog API"})`;
     note("start", { view: state.view, kind: host.kind });
     ui.setView(state.view, host.kind);
     host.onViewChanged?.((v) => {
@@ -578,6 +757,7 @@ export function start(deps) {
       note("view", { view: state.view });
       if (state.view === "read" && idleTimer != null) { T.clearTimeout(idleTimer); idleTimer = null; }
       if (state.view === "read") state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
+      closeWindow();
       ui.setView(state.view, host.kind);
       setPhase(state.phase, phaseText, state.problem);
     });
@@ -596,12 +776,17 @@ export function start(deps) {
       setPhase("problem", storedProblemText(r), r.error);
       info();
     } else {
-      let scene = null;
-      try { scene = await codec.unpackScene(r.bytes); } catch (e) { setPhase("problem", storedProblemText(e), "unreadable"); info(); }
-      if (scene) {
-        show(scene, r.id, { stored: true });
-        restoreView();
-        controls();
+      const saved = canRead() ? storage.readView(host.settings, r.id) : null;
+      if (saved?.vignette?.on) startAsVignette(r, saved);
+      else {
+        let scene = null;
+        try { scene = await codec.unpackScene(r.bytes); } catch (e) { setPhase("problem", storedProblemText(e), "unreadable"); info(); }
+        if (scene) {
+          show(scene, r.id, { stored: true });
+          sceneBytes = r.bytes;
+          restoreView();
+          controls();
+        }
       }
     }
   })().catch((e) => {
@@ -617,5 +802,6 @@ export function start(deps) {
   return {
     ready, state, host: () => host,
     openBytes, showExample, remove, takePicture, saveViewNow, tick, requestOpen,
+    openWindow, closeWindow, setVignette, setVignetteLook,
   };
 }

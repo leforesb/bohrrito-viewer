@@ -15,6 +15,9 @@ Source published for transparency; all rights reserved.
   add-in keeps that file inside the slide, so the presentation is all that has to be carried around.
 - The page loads its own files from this site and Microsoft's Office script (`office.js` and the files it asks
   for). It sends nothing anywhere: no structure, no file name, no statistics.
+- "Open in a window" hands the structure to the window on this computer only: through the browser storage of this
+  site (deleted as soon as the window has read it or is closed; a copy left behind by a crash is deleted at the next
+  opening) or through PowerPoint's messages between the viewer and its window.
 - After one start with a network connection the viewer keeps an offline copy of itself, so a slide also works
   without a connection.
 
@@ -47,6 +50,14 @@ a computer without the add-in the slide shows a still picture only.
 - **Picture** places a sharp picture of the current view on the slide (for PDF export and printing). PowerPoint
   compresses pictures when it saves: for full sharpness switch on File ▸ Options ▸ Advanced ▸ "Do not compress
   images in file". During a talk the picture can be hidden with Home ▸ Arrange ▸ Selection Pane.
+- The round button in the top-left corner, or ⋯ ▸ **Open in a window**, shows the structure in a large window (⋯ ▸
+  Window: 60, 80 or 100 % of the screen), sharp and smooth in the slide show too. Close or Esc closes it; in the
+  slide show the slide keys close it and change slide. Nothing done in the window is kept in the slide. In a plain
+  browser it is a new browser window.
+- ⋯ ▸ **Show as a vignette** (edit view, where the window works) shrinks the viewer to a small icon; a click on it
+  opens the window. Nothing is drawn while the slide shows the icon. At the icon's size there is no ⋯: the window
+  has **Show on the slide** (the viewer gets its size back) and the icon (B, logo, View, xyz) and background (dark
+  or white) buttons. Dragging the box larger brings ⋯ back with the same choices.
 - A view changed during a slide show is not saved: the slide comes back as it was in the edit view.
 
 ## How this site is made
