@@ -56,3 +56,6 @@
   font-size: 12px;
 }
 .bw-vignette .bv-menu-row { flex-wrap: wrap; }
+
+/* the value card of a critical point: below the Close button */
+.bw-frame .bv-sheet { top: 48px; max-height: calc(100% - 56px); }

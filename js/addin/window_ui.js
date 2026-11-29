@@ -1,6 +1,6 @@
 const LABEL_TEXT = { off: "Labels", heavy: "Labels: heavy", all: "Labels: all" };
 
-export function createWindowUi(root, { canvas, looks = [], bgs = [], win = window } = {}) {
+export function createWindowUi(root, { canvas, createSheet = null, looks = [], bgs = [], win = window } = {}) {
   const doc = root.ownerDocument;
   const listeners = new Map();
   const emit = (type, detail = {}) => {
@@ -56,6 +56,7 @@ export function createWindowUi(root, { canvas, looks = [], bgs = [], win = windo
   vig.append(vOff, lookRow, bgRow);
 
   root.append(bar, bClose, card, vig);
+  const sheet = createSheet ? createSheet(root, { onClose: () => emit("sheet-closed") }) : null;
 
   if (canvas) {
     if (!canvas.hasAttribute("tabindex")) canvas.tabIndex = -1;      // focusable by script (the keys work at once)
@@ -115,6 +116,7 @@ export function createWindowUi(root, { canvas, looks = [], bgs = [], win = windo
       bLabels.disabled = bSpin.disabled = !hasScene;
     },
     setVignette(v) { vignette = v && v.on ? { ...v } : null; paintVignette(); },
+    showSheet(s) { if (!sheet) return; if (s) sheet.show(s); else sheet.hide(); },
     frameSize: () => [root.clientWidth, root.clientHeight],
     visible: () => doc.visibilityState !== "hidden",
     startTicker(fn) {
@@ -131,6 +133,6 @@ export function createWindowUi(root, { canvas, looks = [], bgs = [], win = windo
       raf = win.requestAnimationFrame(step);
       return () => { stopped = true; win.cancelAnimationFrame(raf); doc.removeEventListener("visibilitychange", away); };
     },
-    elements: { bar, card, close: bClose, vignette: vig },
+    elements: { bar, card, close: bClose, vignette: vig, sheet: sheet?.element ?? null },
   };
 }

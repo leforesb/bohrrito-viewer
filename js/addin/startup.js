@@ -463,7 +463,7 @@ export function start(deps) {
     const cv = cameraNow();
     return {
       mode: state.view, title: sceneTitle, camera: cv?.camera ?? null, view: cv?.view ?? null, labels: state.labels,
-      spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, picks: [...state.picks],
+      spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, picks: [...state.picks], cp: state.cp,
       vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg },
     };
   }

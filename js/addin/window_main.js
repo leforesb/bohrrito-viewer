@@ -4,7 +4,8 @@ import * as codec from "../model/bohrview.js";
 import * as G from "../features/topology/meshes.js";
 import { parseQuery } from "./startup.js";
 import { applyScene } from "./scene_view.js";
-import { nextPicks } from "./pick.js";
+import { projectPlan, hitCp, nextPicks } from "./pick.js";
+import { createSheet, sheetOf } from "./sheet.js";
 import { measureLabel } from "./measure.js";
 import { installOverlays } from "./overlays.js";
 import { spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS } from "./ui.js";
@@ -74,10 +75,10 @@ try { store = createStore({ indexedDB: window.indexedDB ?? null }); } catch (_) 
 const controller = startWindow({
   token, fromStorage: params.get("s") === "1", mode: params.get("m") === "e" ? "edit" : "read", store, link,
   handover: { encode, decode, createReceiver, hex8 },
-  codec, viewer, G, measureLabel, nextPicks, installOverlays,
+  codec, viewer, G, measureLabel, nextPicks, pick: { projectPlan, hitCp, nextPicks }, sheetOf, installOverlays,
   applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
   spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS },
-  ui: createWindowUi(root, { canvas, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) }),
+  ui: createWindowUi(root, { canvas, createSheet, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) }),
 });
 
 window.__bohrwindow = { ready: controller.ready, viewer, state: controller.state, controller };

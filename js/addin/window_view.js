@@ -59,9 +59,37 @@ export function startWindow(deps) {
   }
   function setPicks(list) {
     state.picks = list;
+    if (state.cp != null) { state.cp = null; ui.showSheet?.(null); }
     try { viewer.setSelection(list.length ? list : null); } catch (_) { /* no structure */ }
     state.measure = list.length > 1 ? deps.measureLabel(list, viewer.getDisplayedPositions(), state.handle.names) : null;
     redraw();
+  }
+  function selectCp(index) {
+    state.picks = []; state.measure = null; state.cp = index;
+    try { viewer.setSelection(null); } catch (_) { /* nothing selected */ }
+    ui.showSheet?.(deps.sheetOf ? deps.sheetOf(state.handle.scene, index) : null);
+    redraw();
+  }
+  function clearCp() {
+    if (state.cp == null) return false;
+    state.cp = null; ui.showSheet?.(null); redraw();
+    return true;
+  }
+  function hitCritical(ev) {
+    const h = state.handle, P = deps.pick;
+    if (!P || !deps.sheetOf || !h?.look || !h.plan || !(h.plan.cps?.length || h.plan.paths?.length)) return null;
+    try {
+      const G = deps.G;
+      const { radii, projected } = P.projectPlan(h.plan, (p) => viewer.project(p), G);
+      const atomHit = h.look.showAtoms === false ? null : () => {
+        const p = ev.pick();
+        if (!p || p.kind !== "atom" || !(p.index >= 0)) return null;
+        const pos = viewer.getDisplayedPositions();
+        const R = viewer.atomRadii()[p.index];
+        return Number.isFinite(R) ? { a: [pos[3 * p.index], pos[3 * p.index + 1], pos[3 * p.index + 2]], R, index: p.index } : null;
+      };
+      return P.hitCp(h.plan, radii, projected, ev.x, ev.y, { atomHit, viewDir: G.viewDir(viewer.camera), G });
+    } catch (e) { console.error("critical point pick", e); return null; }
   }
   async function show(bytes, meta) {
     let scene;
@@ -77,6 +105,7 @@ export function startWindow(deps) {
     const n = scene.structure?.n ?? 0;
     const picks = Array.isArray(m.picks) ? m.picks.filter((i) => Number.isInteger(i) && i >= 0 && i < n).slice(0, 4) : [];
     if (picks.length) setPicks(picks);
+    else if (Number.isInteger(m.cp) && m.cp >= 0 && deps.sheetOf?.(scene, m.cp)) selectCp(m.cp);
     setSpin(S.spinState(m.spin || {}));
     state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
     state.vignette = state.mode === "edit" && m.vignette?.on ? { on: true, look: m.vignette.look, bg: m.vignette.bg } : null;
@@ -146,22 +175,25 @@ export function startWindow(deps) {
   }
   function onKey(e) {
     const a = windowKeyAction(e, state.mode);
-    if (a === "close") { send({ t: "close" }); return true; }
+    if (a === "close") { if (!clearCp()) send({ t: "close" }); return true; }
     if (a === "next" || a === "previous") { send({ t: "key", dir: a }); return true; }
     if (a === "spin") { toggleSpin(); return true; }
     return a === "consume";
   }
   viewer.interaction?.onPointer?.((ev) => {
     if (ev.type !== "click" || ev.button !== 0 || ev.shift || ev.ctrl || ev.alt || ev.meta || !state.handle) return false;
+    const hit = hitCritical(ev);
+    if (hit) { selectCp(hit.index); return false; }
     let p = null;
     try { p = ev.pick(); } catch (_) { p = null; }
     if (p && p.kind === "atom" && p.index >= 0) setPicks(deps.nextPicks(state.picks, p.index));
     else setPicks([]);
     return false;
   });
-  deps.installOverlays?.(viewer, () => ({ handle: state.handle, labels: state.labels, picks: state.picks, measure: state.measure, cp: null, measureSize: state.measureSize }), deps.G);
+  deps.installOverlays?.(viewer, () => ({ handle: state.handle, labels: state.labels, picks: state.picks, measure: state.measure, cp: state.cp, measureSize: state.measureSize }), deps.G);
   ui.setKeyHandler((e) => onKey(e));
   ui.on("close", () => { send({ t: "close" }); });
+  ui.on("sheet-closed", () => { state.cp = null; redraw(); });
   ui.on("labels", () => {
     if (!state.handle) return;
     state.labels = state.labels === "off" ? "heavy" : state.labels === "heavy" ? "all" : "off";
