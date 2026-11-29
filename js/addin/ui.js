@@ -318,13 +318,12 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   }
   for (const b of [corner, zoomIn, zoomOut, toggle]) { b.addEventListener("focus", fade); b.addEventListener("blur", fade); }
 
-  let downAt = null, downId = null, moved = false, over = false;
+  let downAt = null, downId = null, moved = false;
   let lost = null;                    // {id, moved}: a press let go at a blur whose capture was kept
   const inside = (e) => {
     const r = root.getBoundingClientRect();
     return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
   };
-  const enter = () => { if (over) return; over = true; emit("enter"); };
   if (canvas) {
     canvas.addEventListener("pointerdown", (e) => {
       closeMenus();
@@ -341,7 +340,6 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
       if (e.buttons === 0) { release(lost.id); lost = null; } else lost.moved = true;
     }
     pointer = [e.clientX, e.clientY];
-    if (!over && inside(e)) enter();
     fade();
   }, true);
   const release = (id) => {
@@ -349,7 +347,6 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
   };
   const endPointer = (e) => {
     const isIn = inside(e);
-    if (!isIn) over = false;            // released outside: a pointerleave may never come
     if (!downAt) {
       if (lost && e.pointerId === lost.id) { const m = lost.moved; lost = null; emit("pointer-up", { dragged: m, inside: isIn }); }
       return;
@@ -367,17 +364,16 @@ export function createUi(root, { canvas, createSheet = null, win = window } = {}
     if (capture) release(id); else lost = { id, moved };
     emit("pointer-up", { dragged: moved, inside: false });
   };
-  root.addEventListener("pointerenter", enter);
-  root.addEventListener("pointerleave", () => { stopZoom(); pointer = null; over = false; fade(); if (!downAt) emit("leave"); });
-  win.addEventListener("blur", () => { stopZoom(); letGo(); pointer = null; over = false; fade(); emit("blur"); });
+  root.addEventListener("pointerleave", () => { stopZoom(); pointer = null; fade(); if (!downAt) emit("leave"); });
+  win.addEventListener("blur", () => { stopZoom(); letGo(); pointer = null; fade(); emit("blur"); });
   doc.addEventListener("visibilitychange", () => {
     const st = doc.visibilityState;
     emit("lifecycle", { type: "visibilitychange", state: st });
-    if (st !== "visible") { stopZoom(); letGo({ capture: true }); over = false; emit("blur"); emit("hidden"); } else emit("shown");
+    if (st !== "visible") { stopZoom(); letGo({ capture: true }); emit("blur"); emit("hidden"); } else emit("shown");
   });
   win.addEventListener("pagehide", (e) => {
     emit("lifecycle", { type: "pagehide", persisted: !!e?.persisted });
-    stopZoom(); letGo({ capture: true }); over = false; emit("blur"); emit("hidden");
+    stopZoom(); letGo({ capture: true }); emit("blur"); emit("hidden");
   });
   win.addEventListener("pageshow", (e) => {
     emit("lifecycle", { type: "pageshow", persisted: !!e?.persisted });

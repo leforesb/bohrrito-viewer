@@ -8,6 +8,7 @@ export const FRAME_WINDOW = 60;
 export const SLOW_FACTOR = 1.6;
 export const STALL_MS = 250;
 export const BASE_SAMPLES = 10;
+export const SPIN_ON_WAIT_MS = 400;   // Spin switched on: still this long first (gives the display's frame rate), then the ease-in
 export const LIFECYCLE_MAX = 30;
 
 export function slowFrameMs(baseMs) {
@@ -131,11 +132,8 @@ export function start(deps) {
   let savedText = "";               // the bv1.view text in the slide
   let dirty = false, down = false, saving = false, slowSave = false, idleTimer = null;
   let changes = 0;                  // counts the user's changes (a change during a save stays a change)
-  let spun = 0;                     // degrees the slow rotation turned since the shown camera was the user's / saved one
-  let settlePending = false;        // a settle came while a save was being written
   let stopTicker = null;
   let swStarted = false;
-  let over = false;                 // the pointer is over the frame (the edit view's preview of the rotation)
   let baseView = null;              // {camera, view}: the view of the last save or restore (the file's after show)
   let intervals = [];               // the ticker's frame intervals in the current stretch of turning at full speed
   let idleIntervals = [];           // the ticker's last intervals while it did not turn (the display's own rate)
@@ -147,8 +145,7 @@ export function start(deps) {
     log.push({ t: Math.round(now()), type, ...detail });
     if (log.length > LIFECYCLE_MAX) log.splice(0, log.length - LIFECYCLE_MAX);
   }
-  const preview = () => state.kind === "powerpoint" && state.view === "edit";
-  function markDirty() { dirty = true; changes++; spun = 0; }
+  function markDirty() { dirty = true; changes++; }
 
   const say = (text, opts) => { state.message = text; ui.message(text, opts); };
   const redraw = () => { try { viewer.overlay?.requestDraw?.(); } catch (_) { /* no overlay */ } };
@@ -190,7 +187,7 @@ export function start(deps) {
     clearPicks();
     if (state.handle) { try { state.handle.dispose(); } catch (e) { console.error("dispose", e); } }
     state.handle = null; state.sceneId = null; state.stored = false; state.verified = null;
-    savedText = ""; dirty = false; baseView = null; spun = 0;
+    savedText = ""; dirty = false; baseView = null;
     setSpin(S.spinState({ on: false, speed: state.spin.speed }));
   }
   function fitNow() {
@@ -206,7 +203,6 @@ export function start(deps) {
     state.labels = "off";
     fitNow();
     baseView = copyView(state.handle.viewState());
-    spun = 0;
     setPhase("scene");
     info();
     redraw();
@@ -224,20 +220,18 @@ export function start(deps) {
   }
   function tick(dtMs) {
     if (!state.handle) return 0;
-    const shown = ui.visible();
-    const visible = shown && (!preview() || over);
-    if (!movingFrames) watchFrames(dtMs, shown, visible);
+    const visible = ui.visible();
+    if (!movingFrames) watchFrames(dtMs, visible);
     const r = S.spinStep(state.spin, dtMs, { visible });
     state.spin = r.state;
     if (r.angle) {
       if (movingFrames) { try { viewer.markMoving?.(); } catch (_) { /* an older renderer */ } }
       viewer.camera.rotateBy("y", r.angle);
-      spun += r.angle;
     }
     return r.angle;
   }
-  function watchFrames(dtMs, shown, visible) {
-    if (!(dtMs > 0) || dtMs >= STALL_MS || !shown || !state.spin.on) { intervals = []; return; }
+  function watchFrames(dtMs, visible) {
+    if (!(dtMs > 0) || dtMs >= STALL_MS || !visible || !state.spin.on) { intervals = []; return; }
     if (!S.spinTurning(state.spin, { visible })) {
       intervals = [];
       if (!state.spin.held) {             // a drag draws its own frames: not the display's rate
@@ -264,7 +258,7 @@ export function start(deps) {
     if (!state.handle) return;
     if (state.spin.on && state.view === "edit") markDirty();
     const next = S.spinState({ on: !state.spin.on, speed: state.spin.speed });
-    setSpin(next.on ? S.spinDelay(next, 0) : next);          // switched on: it eases in
+    setSpin(next.on ? S.spinDelay(next, SPIN_ON_WAIT_MS) : next);   // switched on: a short wait (the display's rate), then it eases in
     controls();
     touch();
   }
@@ -274,57 +268,42 @@ export function start(deps) {
   function showBase() {
     if (!state.handle || !baseView) return false;
     state.handle.setView(baseView.camera, baseView.view);
-    spun = 0;
     fitNow();
     try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
     redraw();
     return true;
   }
-  function settleView() {
-    if (!state.handle || state.view !== "edit" || busy || down) return;      // never during a press
-    if (saving) { settlePending = true; return; }                            // again when the save is done
-    if (!dirty) showBase();
-    saveViewNow({ asShown: true });
-  }
-  function userViewState() {
-    if (!dirty && baseView) return { camera: baseView.camera, view: baseView.view };
-    if (!spun) return state.handle.viewState();
-    const cam = viewer.camera, keep = cam.getState();
-    cam.rotateBy("y", -spun);
-    try { return state.handle.viewState(); } finally { cam.setState(keep); }
-  }
-  function currentView({ asShown = true } = {}) {
-    const vs = asShown || !preview() ? state.handle.viewState() : userViewState();
+  function currentView() {
+    const vs = state.handle.viewState();
     return {
       scene: state.sceneId, camera: vs.camera, view: vs.view, labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed },
       measureSize: state.measureSize, bar: state.bar,
     };
   }
-  async function saveViewNow({ asShown = true } = {}) {
+  async function saveViewNow() {
     if (idleTimer != null) { T.clearTimeout(idleTimer); idleTimer = null; }
     if (!canSaveView() || down || saving || busy) return false;
-    const view = currentView({ asShown });
+    const view = currentView();
     const text = deps.viewText(view);
     if (!text || text === savedText) { dirty = false; return false; }
     if (state.spin.on && !dirty && savedText && withoutRotation(text) === withoutRotation(savedText)) return false;
     saving = true;
-    const gen = changes, spunAt = spun;
+    const gen = changes;
     let r;
     try { r = await storage.writeView(host.settings, view); } catch (e) { r = { ok: false, error: String(e?.message ?? e), ms: 0 }; }
     saving = false;
     let ok = false;
     if (r.ok) {
       savedText = text; slowSave = r.ms > SLOW_SAVE_MS; baseView = copyView(view);
-      if (changes === gen) { dirty = false; if (asShown) spun -= spunAt; }    // a change during the write stays one
+      if (changes === gen) dirty = false;          // a change during the write stays one
       ok = true;
     } else say(`PowerPoint did not keep the view (${r.error}).`, { kind: "error" });
-    if (settlePending) { settlePending = false; if (preview() && !over) settleView(); }
     return ok;
   }
   function touch() {
     if (idleTimer != null) { T.clearTimeout(idleTimer); idleTimer = null; }
     if (!canSaveView() || slowSave) return;
-    idleTimer = T.setTimeout(() => { idleTimer = null; saveViewNow({ asShown: false }); }, IDLE_SAVE_MS);
+    idleTimer = T.setTimeout(() => { idleTimer = null; saveViewNow(); }, IDLE_SAVE_MS);
   }
   function restoreView() {
     const v = canRead() ? storage.readView(host.settings, state.sceneId) : null;
@@ -337,7 +316,6 @@ export function start(deps) {
     fitNow();
     savedText = deps.viewText(currentView());
     baseView = copyView(state.handle.viewState());
-    spun = 0;
     state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
     note("view-restored", { rotation: rotationOf() });
     let off = null;
@@ -438,7 +416,6 @@ export function start(deps) {
     } finally {
       state.spin = S.spinRelease(state.spin);
       busy = false;
-      if (preview() && !over) settleView();       // the pointer left during the picture
     }
   }
 
@@ -560,9 +537,7 @@ export function start(deps) {
     down = false;
     state.spin = S.spinRelease(state.spin);
     if (dragged) markDirty();
-    if (inside) { touch(); return; }
-    over = false;
-    if (preview()) settleView(); else saveViewNow({ asShown: true });
+    if (inside) touch(); else saveViewNow();
   });
   ui.on("wheel", () => { state.spin = S.spinRelease(S.spinHold(state.spin)); markDirty(); touch(); });
   ui.on("zoom", ({ step } = {}) => {
@@ -573,13 +548,8 @@ export function start(deps) {
     markDirty();
     touch();
   });
-  ui.on("enter", () => {
-    if (over) return;
-    over = true;
-    if (preview() && !down && !busy) state.spin = S.spinRelease(state.spin);
-  });
-  ui.on("leave", () => { over = false; if (preview()) settleView(); else saveViewNow({ asShown: true }); });
-  ui.on("blur", () => { over = false; if (preview()) settleView(); else saveViewNow({ asShown: true }); });
+  ui.on("leave", () => { saveViewNow(); });
+  ui.on("blur", () => { saveViewNow(); });
   ui.on("hidden", () => {
     if (state.view === "read" && state.handle) showBase();
   });
@@ -610,7 +580,6 @@ export function start(deps) {
       if (state.view === "read") state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
       ui.setView(state.view, host.kind);
       setPhase(state.phase, phaseText, state.problem);
-      if (preview() && !over) settleView();
     });
     if (host.problem) {
       setPhase("problem", host.problem === "office-missing" ? MESSAGES.officeMissing : MESSAGES.officeFailed, "office");
