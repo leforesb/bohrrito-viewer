@@ -147,7 +147,7 @@ export function createPopout(deps) {
       close();
       emit("onKey", m.dir);
     } else if (m.t === "vignette") {
-      if (m.action === "off" || m.action === "on" || m.action === "set") emit("onVignette", { action: m.action, look: m.look, bg: m.bg });
+      if (m.action === "off" || m.action === "on" || m.action === "set") emit("onVignette", { action: m.action, look: m.look, bg: m.bg, size: m.size, tone: m.tone });
     }
   }
 
@@ -202,7 +202,7 @@ export function createPopout(deps) {
   return {
     open, close,
     isOpen: () => state !== "closed",
-    sendVignette(v) { if (state === "open") send({ t: "vignette", vignette: { on: !!v?.on, look: v?.look, bg: v?.bg } }); },
+    sendVignette(v) { if (state === "open") send({ t: "vignette", vignette: { on: !!v?.on, look: v?.look, bg: v?.bg, size: v?.size, tone: v?.tone } }); },
     info: () => `${state === "closed" ? "closed" : state}; last window: ${last}`,
   };
 }

@@ -8,15 +8,47 @@ const DARK = "linear-gradient(135deg, #123552 0%, #0a1a2b 100%)";
 const CREAM = "#f2d7a0";
 const BLUE = "#123552";
 
-const WORD_PT = 14;
-const WORDS = Object.freeze({ view: { text: "View", em: 2.19 }, xyz: { text: "xyz", em: 1.39 } });
-const PAD_PT = 5, WORD_H_PT = 22;
-const wordBox = (look) => { const w = WORDS[look]; return { width: Math.round(w.em * WORD_PT + 2 * PAD_PT), height: WORD_H_PT }; };
+export const TEXT_SIZES = Object.freeze([10, 12, 14, 18, 24]);
+export const TEXT_SIZE = 12;
+export const TONES = Object.freeze(["pale", "grey", "strong", "orange"]);
+export const TONE = "pale";
+export const TONE_NAMES = Object.freeze({ pale: "Pale", grey: "Grey", strong: "Strong", orange: "Orange" });
+export const WORD_LOOKS = Object.freeze(["view", "xyz"]);
+const TONE_INK = Object.freeze({ pale: ["#6f8399", "#b3bbc4"], grey: ["#9fb3c8", "#6b7684"], strong: ["#ffffff", "#1b2633"], orange: ["#ff9a4d", "#e2603a"] });
+export const textColor = (tone, bg) => (TONE_INK[tone] || TONE_INK[TONE])[bg === "white" ? 1 : 0];
 
-export function vignetteSize(look, side = VIGNETTE_PT) {
+const WORDS = Object.freeze({
+  view: { text: "View", advance: 2.109, right: 2.105, ascent: 0.734, descent: 0.016 },
+  xyz: { text: "xyz", advance: 1.395, right: 1.38, ascent: 0.531, descent: 0.234 },      // ascent: Arial's (taller)
+});
+const PAD_PT = 1;
+const r1 = (x) => Math.round(x * 10) / 10;
+const sizeOf = (size) => (TEXT_SIZES.includes(size) ? size : TEXT_SIZE);
+const wordBox = (look, size) => {
+  const w = WORDS[look], z = sizeOf(size);
+  return { width: r1(w.right * z + 2 * PAD_PT), height: r1((w.ascent + w.descent) * z + 2 * PAD_PT) };
+};
+
+export function vignetteSize(look, side = VIGNETTE_PT, { size } = {}) {
   const k = side > 0 ? side / VIGNETTE_PT : 1;
-  if (WORDS[look]) { const b = wordBox(look); return { width: b.width * k, height: b.height * k }; }
+  if (WORDS[look]) { const b = wordBox(look, size); return { width: r1(b.width * k), height: r1(b.height * k) }; }
   return { width: VIGNETTE_PT * k, height: VIGNETTE_PT * k };
+}
+const LEGACY = [{ width: 41, height: 22 }, { width: 29, height: 22 }];
+const LEGACY_OF = Object.freeze({ view: LEGACY[0], xyz: LEGACY[1] });
+const near = (a, b, tol) => Math.abs(a / b - 1) <= tol;
+export function legacyBox(look, frame) {
+  const old = LEGACY_OF[look];
+  if (!old || !(frame?.w > 0 && frame?.h > 0)) return null;
+  const a = frame.w / frame.h;
+  if (!near(a, old.width / old.height, 0.04)) return null;
+  const now = TEXT_SIZES.map((size) => wordBox(look, size));
+  return now.some((b) => near(a, b.width / b.height, 0.04)) ? null : { ...old };
+}
+export function wordSizes(side = VIGNETTE_PT) {
+  const k = side > 0 ? side / VIGNETTE_PT : 1;
+  const out = WORD_LOOKS.flatMap((l) => TEXT_SIZES.map((size) => vignetteSize(l, side, { size })));
+  return [...out, ...LEGACY.map((b) => ({ width: b.width * k, height: b.height * k }))];
 }
 
 export function vignetteBackground(bg) {
@@ -36,15 +68,16 @@ function logo(white) {
     + `<g fill="#3fb8ff" stroke="#0f2a44" stroke-width="5" paint-order="stroke"><circle cx="169" cy="87" r="11"/><circle cx="61.5" cy="194.5" r="11"/></g>`);
 }
 
-export function vignetteSvg(look, bg) {
+export function vignetteSvg(look, bg, { size, tone, frame = null } = {}) {
   const white = bg === "white";
   const ink = white ? BLUE : CREAM;
   if (look === "logo") return logo(white);
   if (WORDS[look]) {
-    const quiet = white ? "#6b7684" : "#9fb3c8";
-    const { width, height } = wordBox(look);
+    const z = sizeOf(size);
+    const { width, height } = legacyBox(look, frame) || wordBox(look, z);
     const w = WORDS[look];
-    return svg(`0 0 ${width} ${height}`, `<text x="${width / 2}" y="${(height / 2 + WORD_PT * 0.36).toFixed(2)}" text-anchor="middle" textLength="${(w.em * WORD_PT).toFixed(2)}" lengthAdjust="spacingAndGlyphs" font-family="'Segoe UI', Arial, sans-serif" font-size="${WORD_PT}" fill="${quiet}">${w.text}</text>`);
+    const x = (width - w.right * z) / 2, y = (height - (w.ascent + w.descent) * z) / 2 + w.ascent * z;
+    return svg(`0 0 ${width} ${height}`, `<text x="${x.toFixed(2)}" y="${y.toFixed(2)}" textLength="${(w.advance * z).toFixed(2)}" lengthAdjust="spacingAndGlyphs" font-family="'Segoe UI', Arial, sans-serif" font-size="${z}" fill="${textColor(tone, bg)}">${w.text}</text>`);
   }
   return svg("0 0 100 100", `<text x="50" y="76" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="76" font-weight="700" fill="${ink}">B</text>`);
 }

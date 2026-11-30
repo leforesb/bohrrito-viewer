@@ -10,7 +10,7 @@ import { measureLabel } from "./measure.js";
 import { installOverlays } from "./overlays.js";
 import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS } from "./ui.js";
 import { encode, decode, createReceiver, createStore, hex8, splitText, fileKey, PIECE_CHARS } from "./handover.js";
-import { vignetteSvg, vignetteBackground, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
+import { vignetteSvg, vignetteBackground, LOOKS, BGS, LOOK_NAMES, BG_NAMES, TEXT_SIZES, TONES, TONE_NAMES, legacyBox } from "./vignette.js";
 import { VERSION, BUILD } from "./version.js";
 import { xyzText } from "./xyz.js";
 import { startWindow } from "./window_view.js";
@@ -83,7 +83,10 @@ const controller = startWindow({
   zoomStep: ZOOM_STEP, version: { VERSION, BUILD }, xyzText, copyText,
   ui: createUi(root, {
     canvas, createSheet, role: "window",
-    vignette: { svg: vignetteSvg, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) },
+    vignette: {
+      svg: vignetteSvg, legacyBox, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]),
+      sizes: TEXT_SIZES.map((z) => [z, String(z)]), tones: TONES.map((t) => [t, TONE_NAMES[t]]),
+    },
   }),
 });
 

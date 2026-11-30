@@ -18,7 +18,7 @@ import { collectReport, reportText } from "./diagnostics.js";
 import { createOfflineCopy } from "./sw_register.js";
 import { createPopout } from "./popout.js";
 import { encode, decode, splitText, newToken, hex8, createStore, PIECE_CHARS, createReceiver, fileKey } from "./handover.js";
-import { vignetteSvg, vignetteBackground, vignetteSize, VIGNETTE_PT, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
+import { vignetteSvg, vignetteBackground, vignetteSize, VIGNETTE_PT, LOOKS, BGS, LOOK_NAMES, BG_NAMES, TEXT_SIZES, TONES, TONE_NAMES, wordSizes, legacyBox } from "./vignette.js";
 
 const root = document.getElementById("bv-frame");
 const canvas = document.getElementById("bv-canvas");
@@ -43,9 +43,12 @@ const controller = start({
   renderPicture, placePicture,
   ui: createUi(root, {
     canvas, createSheet,
-    vignette: { svg: vignetteSvg, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]) },
+    vignette: {
+      svg: vignetteSvg, legacyBox, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]),
+      sizes: TEXT_SIZES.map((z) => [z, String(z)]), tones: TONES.map((t) => [t, TONE_NAMES[t]]),
+    },
   }),
-  vignettePt: VIGNETTE_PT, vignetteSize, xyzText, copyText,
+  vignettePt: VIGNETTE_PT, vignetteSize, vignetteWordSizes: wordSizes, xyzText, copyText,
   popout: (host, events) => createPopout({
     host, events, store: handoverStore, bytesToBase64: codec.bytesToBase64, base64ToBytes: codec.base64ToBytes, crc32: codec.crc32,
     handover: { encode, decode, splitText, newToken, hex8, PIECE_CHARS, createReceiver, fileKey },

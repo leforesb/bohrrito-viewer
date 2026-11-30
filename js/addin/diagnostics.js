@@ -35,7 +35,7 @@ export function reportText(d) {
   add("Window (Open in a window)", `${dl ? (dl.available ? "available" : "not available") + ` — ${dl.reason ?? "–"}` : "–"}; ${d.window ?? "–"}; last dialog call: ${c.dialog ?? "–"}`);
   const vg = d.vignette;
   const full = vg?.full ? `, the box was ${Math.round(vg.full.width * 10) / 10} × ${Math.round(vg.full.height * 10) / 10} pt` : "";
-  add("Vignette", `${vg ? (vg.on ? `on (${vg.look}, ${vg.bg}${full})` : `off (look ${vg.look}, ${vg.bg})`) : "–"}; own shape: ${c.ownShape ?? "–"}`);
+  add("Vignette", `${vg ? (vg.on ? `on (${vg.look}${vg.look === "view" || vg.look === "xyz" ? ` ${vg.size ?? "?"} pt ${vg.tone ?? "?"}` : ""}, ${vg.bg}${full})` : `off (look ${vg.look}, ${vg.bg})`) : "–"}; own shape: ${c.ownShape ?? "–"}`);
   add("File input", d.fileInput ?? "–");
   lines.push("");
   add("Cross-origin hosts", d.hosts?.length ? d.hosts.join(", ") : "none");

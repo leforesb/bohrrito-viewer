@@ -34,7 +34,7 @@ export function startWindow(deps) {
   let title = "";
   const state = {
     phase: "loading", how: null, mode: deps.mode === "edit" ? "edit" : "read", labels: "off", spin: S.spinState(), picks: [], measure: null, measureSize: "m",
-    vignette: { on: false, look: "b", bg: "dark" }, handle: null, cp: null, bar: true, answers: true,
+    vignette: { on: false, look: "b", bg: "dark", size: 12, tone: "pale" }, handle: null, cp: null, bar: true, answers: true,
   };
   let stopTicker = null, headTimer = null;
   let upload = null;                 // Open…: {n, scene, bytes, pieces, timer} until the slide answers
@@ -140,7 +140,10 @@ export function startWindow(deps) {
 
   function setVignetteState(v) {
     const o = v && typeof v === "object" ? v : {};
-    state.vignette = { on: o.on === true, look: typeof o.look === "string" ? o.look : "b", bg: typeof o.bg === "string" ? o.bg : "dark" };
+    state.vignette = {
+      on: o.on === true, look: typeof o.look === "string" ? o.look : "b", bg: typeof o.bg === "string" ? o.bg : "dark",
+      size: Number.isFinite(o.size) ? o.size : 12, tone: typeof o.tone === "string" ? o.tone : "pale",
+    };
     paintVignette();
   }
 
@@ -357,7 +360,11 @@ export function startWindow(deps) {
     state.spin = S.spinRelease(S.spinHold(state.spin));
   });
   ui.on("vignette", ({ on } = {}) => { if (state.mode === "edit" && !upload) send({ t: "vignette", action: on === false ? "off" : "on" }); });
-  ui.on("vignette-look", ({ look, bg } = {}) => { if (state.mode === "edit" && !upload) send({ t: "vignette", action: "set", look, bg }); });
+  ui.on("vignette-look", ({ look, bg, size, tone } = {}) => {
+    if (state.mode !== "edit" || upload) return;
+    setVignetteState({ ...state.vignette, ...(look != null && { look }), ...(bg != null && { bg }), ...(size != null && { size }), ...(tone != null && { tone }) });
+    send({ t: "vignette", action: "set", look, bg, size, tone });
+  });
   ui.on("resize", () => fitNow());
   ui.on("pointer-down", () => { state.spin = S.spinHold(state.spin); });
   ui.on("pointer-up", () => { if (state.spin.held) state.spin = S.spinRelease(state.spin); });

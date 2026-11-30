@@ -321,7 +321,7 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
   });
 
   let ownId = null;
-  host.resizeOwnShape = async ({ width, height } = {}, { expect = null } = {}) => {
+  host.resizeOwnShape = async ({ width, height } = {}, { expect = null, strict = false } = {}) => {
     const fail = (reason, before = null) => { calls.ownShape = `failed: ${reason}`; return before ? { ok: false, reason, before } : { ok: false, reason }; };
     const run = env.PowerPoint?.run;
     if (typeof run !== "function") return fail("PowerPoint.run is missing");
@@ -332,7 +332,9 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
     const aspect = env.innerWidth > 0 && env.innerHeight > 0 ? env.innerWidth / env.innerHeight : null;
     const sameAspect = (s) => !!aspect && s.width > 0 && s.height > 0 && Math.abs(s.width / s.height / aspect - 1) <= 0.02;
     const expects = expect ? (Array.isArray(expect) ? expect : [expect]) : null;
-    const expected = (s) => !expects || expects.some((e) => Math.abs(s.width - e.width) <= 1 && Math.abs(s.height - e.height) <= 1) || sameAspect(s);
+    const ofSize = (s) => !!expects && expects.some((e) => Math.abs(s.width - e.width) <= 1 && Math.abs(s.height - e.height) <= 1);
+    const frameLike = (s) => !!aspect && s.width > 0 && s.height > 0 && Math.abs(s.width / s.height / aspect - 1) <= 0.05;
+    const expected = strict ? (s) => ofSize(s) && frameLike(s) : (s) => !expects || ofSize(s) || sameAspect(s);
     let found = null;              // the size before, once the shape is chosen (kept for a late answer)
     try {
       const r = await limited(env, run.call(env.PowerPoint, async (ctx) => {
@@ -359,6 +361,7 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
         if (ownId) {
           const mine = apps.find((s) => s.id === ownId);
           if (!mine) return { reason: "the slide of this viewer is not selected" };
+          if (strict && !ofSize(mine)) return { reason: "its box is not of a vignette's size: left as it is" };
           return resize(mine, "found before", apps.length);
         }
         if (!apps.length) return { reason: slides.items.length > 1 ? "no add-in shape on the selected slides" : "no add-in shape on this slide" };
@@ -366,6 +369,7 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
         let mine = null, how = "";
         if (apps.length === 1) { mine = apps[0]; how = "the only add-in shape"; }
         if (!mine) { const chosen = apps.filter((s) => selected.has(s.id)); if (chosen.length === 1) { mine = chosen[0]; how = "the selected one"; } }
+        if (!mine && strict) return { reason: `${apps.length} add-in shapes and none selected: left as it is` };
         if (!mine) {
           const same = apps.filter(sameAspect);
           if (same.length === 1) { mine = same[0]; how = "of the page's shape"; }
@@ -377,6 +381,7 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
         async function resize(shape, why, count) {
           const before = { left: +shape.left, top: +shape.top, width: +shape.width, height: +shape.height };
           found = before;
+          if (Math.abs(before.width - width) < 0.05 && Math.abs(before.height - height) < 0.05) return { id: shape.id, before, how: why, count, unchanged: true };
           shape.width = width;
           shape.height = height;
           await ctx.sync();
@@ -385,8 +390,8 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
       }), 8000, "no answer from PowerPoint in 8 s");
       if (!r || r.reason) return fail(r?.reason ?? "no answer");
       ownId = r.id;
-      calls.ownShape = `resized ${pt(r.before.width)} × ${pt(r.before.height)} → ${pt(width)} × ${pt(height)} pt (${r.how}; ${r.count} add-in shape${r.count === 1 ? "" : "s"})`;
-      return { ok: true, before: r.before, after: { width, height } };
+      calls.ownShape = `${r.unchanged ? "kept" : "resized"} ${pt(r.before.width)} × ${pt(r.before.height)} → ${pt(width)} × ${pt(height)} pt (${r.how}; ${r.count} add-in shape${r.count === 1 ? "" : "s"})`;
+      return { ok: true, before: r.before, after: { width, height }, unchanged: !!r.unchanged };
     } catch (e) {
       return fail(errText(e), found);
     }

@@ -96,7 +96,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   let barEdit = true, barRead = false;      // toolbar shown: the edit view's saved choice, the slide show's (starts hidden)
   let keyHandler = null;
   let winAvailable = false, winOpen = false, winSize = 80;
-  let vig = { on: false, look: "b", bg: "dark", can: false };
+  let vig = { on: false, look: "b", bg: "dark", size: 12, tone: "pale", can: false };
   let barVignette = false;       // the toolbar over a vignette: hidden until the round button shows it (never saved)
 
   const bar = el("div", "bv-bar");
@@ -159,14 +159,17 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     });
     return { row, buttons };
   };
-  const looks = chipRow("Vignette", vigDraw?.looks || [], "look", (id) => emit("vignette-look", { look: id, bg: vig.bg }));
-  const bgs = chipRow("Background", vigDraw?.bgs || [], "bg", (id) => emit("vignette-look", { look: vig.look, bg: id }));
+  const lookOf = (o) => ({ look: vig.look, bg: vig.bg, size: vig.size, tone: vig.tone, ...o });
+  const looks = chipRow("Vignette", vigDraw?.looks || [], "look", (id) => emit("vignette-look", lookOf({ look: id })));
+  const bgs = chipRow("Background", vigDraw?.bgs || [], "bg", (id) => emit("vignette-look", lookOf({ bg: id })));
+  const sizes = chipRow("Text size", vigDraw?.sizes || [], "size", (id) => emit("vignette-look", lookOf({ size: id })));
+  const tones = chipRow("Colour", vigDraw?.tones || [], "tone", (id) => emit("vignette-look", lookOf({ tone: id })));
   const mXyz = button("bv-menu-item", "Copy XYZ coordinates", "The structure as XYZ text, to paste into another program", () => { closeMenus(); emit("copy-xyz"); });
   mXyz.dataset.act = "copy-xyz";
   const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
   const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
   const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
-  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, mUpdate, mDiag, mRemove);
+  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, mUpdate, mDiag, mRemove);
 
   const picMenu = el("div", "bv-menu bv-picmenu");
   picMenu.hidden = true;
@@ -353,10 +356,12 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     root.dataset.vignette = vOn ? "on" : "";
     vignetteEl.hidden = !vOn;
     if (vOn && vigDraw) {
-      const key = `${vig.look}/${vig.bg}`;
+      const frame = { w: root.clientWidth, h: root.clientHeight };
+      const legacy = !!vigDraw.legacyBox?.(vig.look, frame);
+      const key = `${vig.look}/${vig.bg}/${vig.size}/${vig.tone}/${legacy}`;
       if (key !== vigPainted) {
         vigPainted = key;
-        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg);
+        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg, { size: vig.size, tone: vig.tone, frame });
         vignetteEl.dataset.look = vig.look;
         vignetteEl.dataset.bg = vig.bg;
       }
@@ -389,6 +394,9 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     looks.row.hidden = bgs.row.hidden = !((vOn || (inWindow && vig.on)) && vig.can && vigDraw);
     for (const b of looks.buttons) b.setAttribute("aria-pressed", String(b.dataset.look === vig.look));
     for (const b of bgs.buttons) b.setAttribute("aria-pressed", String(b.dataset.bg === vig.bg));
+    sizes.row.hidden = tones.row.hidden = looks.row.hidden || !(vig.look === "view" || vig.look === "xyz");
+    for (const b of sizes.buttons) b.setAttribute("aria-pressed", String(+b.dataset.size === vig.size));
+    for (const b of tones.buttons) b.setAttribute("aria-pressed", String(b.dataset.tone === vig.tone));
     mUpdate.hidden = (kind !== "powerpoint" && kind !== "browser") || inWindow;
     if (inWindow) { split.hidden = true; mDiag.hidden = true; mOffline.hidden = true; }   // Open… stays (1.1.4): edit view
     corner.hidden = !(hasScene && phase === "scene") || vOn;
@@ -568,9 +576,9 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       winAvailable = !!available; winOpen = !!open; winSize = [60, 80, 100].includes(size) ? size : 80;
       paint();
     },
-    setVignette({ on = false, look = "b", bg = "dark", can = false } = {}) {
+    setVignette({ on = false, look = "b", bg = "dark", size = 12, tone = "pale", can = false } = {}) {
       if (!!on !== vig.on) barVignette = false;       // a vignette starts with the toolbar hidden (PowerPoint's picture)
-      vig = { on: !!on, look, bg, can: !!can };
+      vig = { on: !!on, look, bg, size, tone, can: !!can };
       paint();
     },
     setInfo({ title = "", counts = null, version = null, offline = "", stored = false, kind: k = kind } = {}) {

@@ -9,6 +9,8 @@ export const WINDOW_SIZES = Object.freeze([60, 80, 100]);
 export const DEFAULT_WINDOW_SIZE = 80;
 export const VIGNETTE_LOOKS = Object.freeze(["b", "logo", "view", "xyz"]);
 export const VIGNETTE_BGS = Object.freeze(["dark", "white"]);
+export const VIGNETTE_SIZES = Object.freeze([10, 12, 14, 18, 24]);
+export const VIGNETTE_TONES = Object.freeze(["pale", "grey", "strong", "orange"]);
 export const pieceKey = (i) => `bv1.p.${i}`;
 
 export class StorageError extends Error {
@@ -34,12 +36,15 @@ const points = (x) => typeof x === "number" && Number.isFinite(x) && x > 0 && x 
 export function cleanVignette(v) {
   const o = v && typeof v === "object" ? v : {};
   const f = o.full && typeof o.full === "object" ? o.full : null;
-  return {
+  const out = {
     on: o.on === true,
     look: VIGNETTE_LOOKS.includes(o.look) ? o.look : "b",
     bg: VIGNETTE_BGS.includes(o.bg) ? o.bg : "dark",
     full: f && points(f.width) && points(f.height) ? { width: f.width, height: f.height } : null,
   };
+  if (VIGNETTE_SIZES.includes(o.size) && o.size !== 12) out.size = o.size;
+  if (VIGNETTE_TONES.includes(o.tone) && o.tone !== "pale") out.tone = o.tone;
+  return out;
 }
 
 export function cleanView(v) {
