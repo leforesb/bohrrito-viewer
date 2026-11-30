@@ -96,7 +96,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   let barEdit = true, barRead = false;      // toolbar shown: the edit view's saved choice, the slide show's (starts hidden)
   let keyHandler = null;
   let winAvailable = false, winOpen = false, winSize = 80;
-  let vig = { on: false, look: "b", bg: "dark", size: 4, tone: "grey", sat: 30, can: false };
+  let vig = { on: false, look: "b", bg: "dark", size: 4, tone: "grey", sat: 30, box: null, can: false };
   let barVignette = false;       // the toolbar over a vignette: hidden until the round button shows it (never saved)
 
   const bar = el("div", "bv-bar");
@@ -370,11 +370,12 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     vignetteEl.hidden = !vOn;
     if (vOn && vigDraw) {
       const frame = { w: root.clientWidth, h: root.clientHeight };
-      const legacy = !!vigDraw.legacyBox?.(vig.look, frame);
-      const key = `${vig.look}/${vig.bg}/${vig.size}/${vig.tone}/${vig.sat}/${legacy}`;
+      const box = vig.box && vig.box.width > 0 && vig.box.height > 0 ? vig.box : null;
+      const legacy = !box && !!vigDraw.legacyBox?.(vig.look, frame);
+      const key = `${vig.look}/${vig.bg}/${vig.size}/${vig.tone}/${vig.sat}/${legacy}/${box ? `${box.width}x${box.height}` : ""}`;
       if (key !== vigPainted) {
         vigPainted = key;
-        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg, { size: vig.size, tone: vig.tone, sat: vig.sat, frame });
+        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg, { size: vig.size, tone: vig.tone, sat: vig.sat, frame, box });
         vignetteEl.dataset.look = vig.look;
         vignetteEl.dataset.bg = vig.bg;
       }
@@ -590,9 +591,9 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       winAvailable = !!available; winOpen = !!open; winSize = [60, 80, 100].includes(size) ? size : 80;
       paint();
     },
-    setVignette({ on = false, look = "b", bg = "dark", size = 4, tone = "grey", sat = 30, can = false } = {}) {
+    setVignette({ on = false, look = "b", bg = "dark", size = 4, tone = "grey", sat = 30, box = null, can = false } = {}) {
       if (!!on !== vig.on) barVignette = false;       // a vignette starts with the toolbar hidden (PowerPoint's picture)
-      vig = { on: !!on, look, bg, size, tone, sat, can: !!can };
+      vig = { on: !!on, look, bg, size, tone, sat, box: box ?? null, can: !!can };
       paint();
     },
     setInfo({ title = "", counts = null, version = null, offline = "", stored = false, kind: k = kind } = {}) {

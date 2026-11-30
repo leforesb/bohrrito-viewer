@@ -49,6 +49,8 @@ export function cleanVignette(v) {
   if (OLD_TONES[o.tone] && sat == null) [tone, s] = OLD_TONES[o.tone];
   else if (VIGNETTE_TONES.includes(o.tone)) { tone = o.tone; s = sat ?? 30; } else if (OLD_TONES[o.tone]) { tone = OLD_TONES[o.tone][0]; s = sat; } else if (sat != null) s = sat;
   if (tone !== "grey") { out.tone = tone; out.sat = s; } else if (s !== 30) out.sat = s;
+  const b = o.box && typeof o.box === "object" ? o.box : null;
+  if (b && points(b.width) && points(b.height)) out.box = { width: b.width, height: b.height };
   return out;
 }
 

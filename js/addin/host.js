@@ -321,8 +321,9 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
   });
 
   let ownId = null;
-  host.resizeOwnShape = async ({ width, height } = {}, { expect = null, strict = false } = {}) => {
-    const fail = (reason, before = null) => { calls.ownShape = `failed: ${reason}`; return before ? { ok: false, reason, before } : { ok: false, reason }; };
+  host.noteOwnShape = (text) => { calls.ownShape = String(text); };
+  host.resizeOwnShape = async ({ width, height } = {}, { expect = null, strict = false, quiet = false } = {}) => {
+    const fail = (reason, before = null) => { if (!quiet) calls.ownShape = `failed: ${reason}`; return before ? { ok: false, reason, before } : { ok: false, reason }; };
     const run = env.PowerPoint?.run;
     if (typeof run !== "function") return fail("PowerPoint.run is missing");
     if (supported("PowerPointApi", "1.5") === false) return fail("PowerPointApi 1.5 is not supported");
@@ -389,14 +390,33 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
           if (Math.abs(before.width - width) < 0.05 && Math.abs(before.height - height) < 0.05) return { id: shape.id, before, how: why, count, unchanged: true };
           shape.width = width;
           shape.height = height;
-          await ctx.sync();
-          return { id: shape.id, before, how: why, count };
+          try { await ctx.sync(); } catch (e) {
+            let now = null;
+            try {
+              shape.load("width,height");
+              await ctx.sync();
+              if (+shape.width > 0 && +shape.height > 0) now = { left: before.left, top: before.top, width: +shape.width, height: +shape.height };
+            } catch (_) { now = null; }
+            if (!now) return { reason: `PowerPoint refused ${pt(width)} × ${pt(height)} pt: ${errText(e)} (its box now: unknown)` };
+            found = now;
+            return { reason: `PowerPoint refused ${pt(width)} × ${pt(height)} pt: ${errText(e)}`, refused: true, before: now };
+          }
+          let after = { width, height };
+          try {
+            shape.load("width,height");
+            await ctx.sync();
+            if (+shape.width > 0 && +shape.height > 0) after = { width: +shape.width, height: +shape.height };
+          } catch (_) { /* the size asked */ }
+          return { id: shape.id, before, how: why, count, after };
         }
       }), 8000, "no answer from PowerPoint in 8 s");
+      if (r?.refused) return { ...fail(r.reason, r.before), refused: true };
       if (!r || r.reason) return fail(r?.reason ?? "no answer");
       ownId = r.id;
-      calls.ownShape = `${r.unchanged ? "kept" : "resized"} ${pt(r.before.width)} × ${pt(r.before.height)} → ${pt(width)} × ${pt(height)} pt (${r.how}; ${r.count} add-in shape${r.count === 1 ? "" : "s"})`;
-      return { ok: true, before: r.before, after: { width, height }, unchanged: !!r.unchanged };
+      const after = r.after ?? { width, height };
+      const kept = Math.abs(after.width - width) >= 0.05 || Math.abs(after.height - height) >= 0.05;
+      if (!quiet) calls.ownShape = `${r.unchanged ? "kept" : "resized"} ${pt(r.before.width)} × ${pt(r.before.height)} → ${pt(after.width)} × ${pt(after.height)} pt${kept ? ` (asked ${pt(width)} × ${pt(height)})` : ""} (${r.how}; ${r.count} add-in shape${r.count === 1 ? "" : "s"})`;
+      return { ok: true, before: r.before, after, unchanged: !!r.unchanged };
     } catch (e) {
       return fail(errText(e), found);
     }

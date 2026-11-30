@@ -84,13 +84,19 @@ function logo(white) {
     + `<g fill="#3fb8ff" stroke="#0f2a44" stroke-width="5" paint-order="stroke"><circle cx="169" cy="87" r="11"/><circle cx="61.5" cy="194.5" r="11"/></g>`);
 }
 
-export function vignetteSvg(look, bg, { size, tone, sat, frame = null } = {}) {
+export function keptBox(look, size, box) {
+  if (!WORDS[look] || !box || !(box.width > 0 && box.height > 0)) return null;
+  const b = wordBox(look, size);
+  return box.width >= b.width - 0.05 && box.height >= b.height - 0.05 && (box.width - b.width > 0.3 || box.height - b.height > 0.3)
+    ? { width: r2(box.width), height: r2(box.height) } : null;
+}
+export function vignetteSvg(look, bg, { size, tone, sat, frame = null, box = null } = {}) {
   const white = bg === "white";
   const ink = white ? BLUE : CREAM;
   if (look === "logo") return logo(white);
   if (WORDS[look]) {
     const z = sizeOf(size);
-    const { width, height } = legacyBox(look, frame) || wordBox(look, z);
+    const { width, height } = keptBox(look, z, box) || legacyBox(look, frame) || wordBox(look, z);
     const w = WORDS[look];
     const x = (width - w.right * z) / 2, y = (height - (w.ascent + w.descent) * z) / 2 + w.ascent * z;
     return svg(`0 0 ${width} ${height}`, `<text x="${x.toFixed(2)}" y="${y.toFixed(2)}" textLength="${(w.advance * z).toFixed(2)}" lengthAdjust="spacingAndGlyphs" font-family="'Segoe UI', Arial, sans-serif" font-size="${z}" fill="${textColor(tone, bg, sat)}">${w.text}</text>`);

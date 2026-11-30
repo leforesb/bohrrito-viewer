@@ -14,7 +14,8 @@ const LOOKS = ["b", "logo", "view", "xyz"], BGS = ["dark", "white"], WINDOW_SIZE
 const TEXT_SIZES = [2, 3, 4, 6, 8, 10, 12, 14, 18, 24], TEXT_SIZE = 4, TONES = ["grey", "blue", "orange"], TONE = "grey", SAT = 30;
 const satOf = (x) => (Number.isFinite(x) ? Math.max(0, Math.min(100, Math.round(x))) : null);
 const WORD_LOOKS = ["view", "xyz"];
-const withText = (v) => ({ ...v, size: TEXT_SIZES.includes(v?.size) ? v.size : TEXT_SIZE, tone: TONES.includes(v?.tone) ? v.tone : TONE, sat: satOf(v?.sat) ?? SAT });
+const boxOf = (b) => (b && Number.isFinite(b.width) && Number.isFinite(b.height) && b.width > 0 && b.height > 0 ? { width: b.width, height: b.height } : null);
+const withText = (v) => ({ ...v, size: TEXT_SIZES.includes(v?.size) ? v.size : TEXT_SIZE, tone: TONES.includes(v?.tone) ? v.tone : TONE, sat: satOf(v?.sat) ?? SAT, box: boxOf(v?.box) });
 const SMALL_BOX_PX = [120, 90];       // a box smaller than this (CSS px) cannot show the structure usefully
 
 export function slowFrameMs(baseMs) {
@@ -138,9 +139,12 @@ export function start(deps) {
     fileInput: "not used yet", picture: "not used yet",
     spinQuality: { frames: "still", at: null, intervals: null, baseMs: null, slowMs: SLOW_FRAME_MS, supersample: null }, lifecycle: [],
     windowSize: 80, window: "closed", windowText: "not available",
-    vignette: { on: false, look: "b", bg: "dark", full: null, size: TEXT_SIZE, tone: TONE, sat: SAT },
+    vignette: { on: false, look: "b", bg: "dark", full: null, size: TEXT_SIZE, tone: TONE, sat: SAT, box: null },
   };
   let popout = null;
+  let floor = { width: 0, height: 0 };
+  let lastFound = null;      // the box the last search left the shape in
+  let boxUnsure = false;     // state.vignette.box is the box as it was after every size was refused: drawn, not saved
   let sceneBytes = null;            // the file of the scene shown (or kept as a vignette): handed to the window
   let sceneTitle = "";
   let heldView = null;              // {camera, view} kept aside while the slide shows the vignette
@@ -312,7 +316,10 @@ export function start(deps) {
     return {
       scene: state.sceneId, camera: cv.camera, view: cv.view, labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed },
       measureSize: state.measureSize, bar: state.bar, windowSize: state.windowSize,
-      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, full: state.vignette.full, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat },
+      vignette: {
+        on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, full: state.vignette.full, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat,
+        ...(state.vignette.box && !boxUnsure && { box: state.vignette.box }),
+      },
     };
   }
   async function saveViewNow({ own = false } = {}) {
@@ -354,7 +361,7 @@ export function start(deps) {
     state.measureSize = v.measureSize || "m";
     state.bar = v.bar !== false;
     state.windowSize = WINDOW_SIZES.includes(v.windowSize) ? v.windowSize : 80;
-    if (v.vignette) state.vignette = withText({ ...v.vignette, on: false, full: null });
+    if (v.vignette) state.vignette = withText({ ...v.vignette, on: false, full: null, box: null });
     setSpin(S.spinState(v.spin));
     fitNow();
     savedText = deps.viewText(currentView());
@@ -599,8 +606,65 @@ export function start(deps) {
   };
   const vigSizes = () => {
     const words = typeof deps.vignetteWordSizes === "function" ? deps.vignetteWordSizes(vignettePt) : [];
-    return [...LOOKS.map((l) => vigSize(l)), ...words];
+    return [...LOOKS.map((l) => vigSize(l)), ...words, ...(state.vignette.box ? [state.vignette.box] : []), ...(lastFound ? [lastFound] : [])];
   };
+  let resizeChain = Promise.resolve();
+  const queued = (fn) => { const p = resizeChain.then(fn, fn); resizeChain = p.catch(() => {}); return p; };
+  const MAX_PROBES = 16;
+  async function shrinkWord(z, opts = {}) {
+    const { live = () => true, ...hostOpts } = opts;
+    const call = async (t, extra = {}) => {
+      try { return await host.resizeOwnShape(t, { ...hostOpts, ...extra }); } catch (e) { return { ok: false, reason: String(e?.message ?? e) }; }
+    };
+    const word = WORD_LOOKS.includes(state.vignette.look);
+    const first = word ? { width: Math.max(z.width, floor.width), height: Math.max(z.height, floor.height) } : z;
+    let r = await call(first);
+    if (r?.ok || !r?.refused || !r.before || !word || !live()) return r;
+    const b = r.before, up = (x) => Math.ceil(x * 100) / 100;
+    const known = [...(hostOpts.expect ?? vigSizes()), b];
+    let best = null, probes = 0;
+    const w = Math.max(b.width, z.width);
+    let h = Math.max(b.height, z.height);
+    search: for (const side of ["height", "width"]) {
+      let lo = z[side], hi = side === "height" ? h : w, own = true;
+      while (hi - lo > 0.5) {
+        if (!live() || probes >= MAX_PROBES) break search;
+        probes++;
+        const m = own ? lo : up((lo + hi) / 2);
+        own = false;
+        const q = await call(side === "height" ? { width: w, height: m } : { width: m, height: h }, { quiet: true, expect: [...known, ...(best ? [best.after] : [])] });
+        if (q?.ok) { best = q; hi = m; } else if (q?.refused) lo = m; else break search;      // not a refused size: stop
+      }
+      if (side === "height") h = hi;
+    }
+    const pt1 = (x) => Math.round(x * 10) / 10;
+    host.noteOwnShape?.(best
+      ? `PowerPoint refused ${pt1(z.width)} × ${pt1(z.height)} pt; its smallest box found: ${pt1(best.after.width)} × ${pt1(best.after.height)} pt (${probes} tries)`
+      : `PowerPoint refused ${pt1(z.width)} × ${pt1(z.height)} pt and every smaller box tried (${probes} tries): kept ${pt1(b.width)} × ${pt1(b.height)} pt`);
+    if (!best) return { ...r, unsure: true };
+    const a = best.after;
+    floor = { width: a.width - z.width > 0.5 ? Math.max(floor.width, a.width) : floor.width, height: a.height - z.height > 0.5 ? Math.max(floor.height, a.height) : floor.height };
+    lastFound = { width: a.width, height: a.height };
+    return { ...best, before: b };
+  }
+  function keepBox(z, r, { failed = true } = {}) {
+    if (!r?.ok && !r?.refused) return false;                 // not resized and not refused: the shape is as it was
+    const b = r?.ok ? r.after : (failed && r?.refused ? r.before : null);
+    const kept = WORD_LOOKS.includes(state.vignette.look) && b && b.width > 0 && b.height > 0
+      && b.width >= z.width - 0.05 && b.height >= z.height - 0.05 && (b.width - z.width > 0.3 || b.height - z.height > 0.3)
+      ? { width: Math.round(b.width * 100) / 100, height: Math.round(b.height * 100) / 100 } : null;
+    const was = state.vignette.box;
+    const unsure = !!kept && !r?.ok && !!r?.unsure;
+    const same = (x, y) => (x?.width ?? 0) === (y?.width ?? 0) && (x?.height ?? 0) === (y?.height ?? 0);
+    const savedBefore = boxUnsure ? null : was, savedNow = unsure ? null : kept;
+    if (same(was, kept) && unsure === boxUnsure) return false;
+    boxUnsure = unsure;
+    state.vignette = { ...state.vignette, box: kept };
+    controls();
+    popout?.sendVignette?.(state.vignette);
+    if (state.view === "edit" && !same(savedBefore, savedNow)) { markDirty(); saveViewNow(); }
+    return true;
+  }
   async function setVignette(on) {
     if (vigBusy || busy || !host || state.view !== "edit" || state.phase !== "scene") return false;
     if (!!on === state.vignette.on) return false;
@@ -616,8 +680,11 @@ export function start(deps) {
         controls();
         let r = { ok: false, reason: "not in PowerPoint" };
         if (host.kind === "powerpoint") {
-          try { r = await host.resizeOwnShape(vigSize(state.vignette.look)); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
+          const z = vigSize(state.vignette.look);
+          const seq = ++lookSeq;
+          r = await queued(() => shrinkWord(z, { live: () => seq === lookSeq && state.vignette.on }));
           if (!r.ok) say(`${MESSAGES.noShrink} (${r.reason}): the vignette fills the box as it is.`, { kind: "info" });
+          if (r.ok && seq === lookSeq) keepBox(z, r, { failed: false });
         }
         const before = r.ok || r.before ? r.before : null;
         if (before && before.width > 0 && before.height > 0) state.vignette = { ...state.vignette, full: { width: before.width, height: before.height } };
@@ -631,14 +698,16 @@ export function start(deps) {
         let resized = false;
         if (full && host.kind === "powerpoint") {
           let r;
-          try { r = await host.resizeOwnShape(full, { expect: vigSizes() }); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
+          ++lookSeq;                                        // a search still running stops
+          try { r = await queued(() => host.resizeOwnShape(full, { expect: vigSizes() })); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
           resized = !!r.ok;
           if (!r.ok) say(`${MESSAGES.noGrow} (${r.reason}): drag its corner to make it larger.`, { kind: "info" });
         } else if (host.kind === "powerpoint") {
           const [w, h] = ui.frameSize();
           if (w < SMALL_BOX_PX[0] || h < SMALL_BOX_PX[1]) say(MESSAGES.dragCorner, { kind: "info" });
         }
-        state.vignette = { ...state.vignette, on: false, full: null };
+        state.vignette = { ...state.vignette, on: false, full: null, box: null };
+        boxUnsure = false;
         showHeld(scene);
         note("vignette", { on: false, resized });
       }
@@ -649,22 +718,29 @@ export function start(deps) {
       return true;
     } finally { vigBusy = false; }
   }
+  let lookSeq = 0;
   function setVignetteLook({ look, bg, size, tone, sat } = {}) {
     const next = {
       ...state.vignette, look: LOOKS.includes(look) ? look : state.vignette.look, bg: BGS.includes(bg) ? bg : state.vignette.bg,
       size: TEXT_SIZES.includes(size) ? size : state.vignette.size, tone: TONES.includes(tone) ? tone : state.vignette.tone,
       sat: satOf(sat) ?? state.vignette.sat,
     };
+    if (!WORD_LOOKS.includes(next.look)) next.box = null;          // B and the logo fill their square
     if (["look", "bg", "size", "tone", "sat"].every((k) => next[k] === state.vignette[k])) return;
     const was = vigSize(state.vignette.look, state.vignette.size);
+    const expect = vigSizes();
     state.vignette = next;
     controls();
     popout?.sendVignette?.(state.vignette);
     if (state.view === "edit") { markDirty(); saveViewNow(); }
     const a = was, z = vigSize(next.look, next.size);
     if (state.view === "edit" && next.on && host?.kind === "powerpoint" && (a.width !== z.width || a.height !== z.height)) {
-      Promise.resolve().then(() => host.resizeOwnShape(z, { expect: vigSizes() })).then((r) => {
-        if (r && !r.ok) say(`${MESSAGES.noShrink} (${r.reason}): the vignette fills the box as it is.`, { kind: "info" });
+      const seq = ++lookSeq;
+      const live = () => seq === lookSeq && state.vignette.on;
+      queued(() => (live() ? shrinkWord(z, { expect: [...expect, ...vigSizes()], live }) : null)).then((r) => {
+        if (!r || !live()) return;                                    // a later choice is on its way
+        keepBox(z, r);
+        if (r && !r.ok && !(r.refused && WORD_LOOKS.includes(state.vignette.look))) say(`${MESSAGES.noShrink} (${r.reason}): the vignette fills the box as it is.`, { kind: "info" });
       }).catch(() => { /* a message is enough */ });
     }
   }
@@ -684,9 +760,16 @@ export function start(deps) {
   }
   function fitWordBox() {
     if (state.view !== "edit" || !state.vignette.on || !WORD_LOOKS.includes(state.vignette.look) || host?.kind !== "powerpoint") return;
+    if (state.vignette.box && !boxUnsure) { note("vignette", { fit: "kept (PowerPoint's smallest box)" }); return; }
     const z = vigSize(state.vignette.look);
-    Promise.resolve().then(() => host.resizeOwnShape(z, { expect: vigSizes(), strict: true }))
-      .then((r) => note("vignette", { fit: r?.ok ? (r.unchanged ? "kept" : "resized") : `not resized (${r?.reason ?? "?"})` }))
+    const seq = ++lookSeq;
+    const live = () => seq === lookSeq && state.vignette.on;
+    queued(() => (live() ? shrinkWord(z, { expect: vigSizes(), strict: true, live }) : null))
+      .then((r) => {
+        if (!r) return;
+        note("vignette", { fit: r?.ok ? (r.unchanged ? "kept" : "resized") : `not resized (${r?.reason ?? "?"})` });
+        if (live()) keepBox(z, r);
+      })
       .catch(() => { /* the box stays */ });
   }
 
