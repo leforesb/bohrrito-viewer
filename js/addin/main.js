@@ -13,7 +13,7 @@ import { measureLabel } from "./measure.js";
 import { installOverlays } from "./overlays.js";
 import { createSheet, sheetOf } from "./sheet.js";
 import { renderPicture, placePicture } from "./picture.js";
-import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS } from "./ui.js";
+import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS, ROCK_DEFAULT_SPAN } from "./ui.js";
 import { collectReport, reportText } from "./diagnostics.js";
 import { createOfflineCopy } from "./sw_register.js";
 import { createPopout } from "./popout.js";
@@ -39,7 +39,7 @@ const controller = start({
   query, detectHost, codec, storage, viewText, viewer, G, version, offline,
   applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
   pick: { projectPlan, hitCp, nextPicks }, measureLabel, sheetOf, installOverlays,
-  spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS },
+  spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS, ROCK_DEFAULT_SPAN },
   renderPicture, placePicture,
   ui: createUi(root, {
     canvas, createSheet,

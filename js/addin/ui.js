@@ -3,6 +3,9 @@ export const SPIN_START_MS = 1000;
 export const SPIN_RAMP_MS = 800;
 export const SPIN_SPEEDS = Object.freeze([5, 10, 20]);
 export const SPIN_DEFAULT_SPEED = 10;
+export const SPIN_MODES = Object.freeze(["turn", "rock"]);
+export const ROCK_SPANS = Object.freeze([15, 30, 45, 60]);
+export const ROCK_DEFAULT_SPAN = 30;
 export const SPIN_MAX_STEP_MS = 500;
 export const FADE_NEAR_PX = 40;      // closer than this: fully visible
 export const FADE_FAR_PX = 160;      // farther than this: invisible
@@ -18,8 +21,11 @@ export function fadeOpacity(d) {
   return 1 - (d - FADE_NEAR_PX) / (FADE_FAR_PX - FADE_NEAR_PX);
 }
 
-export function spinState({ on = false, speed = SPIN_DEFAULT_SPEED } = {}) {
-  return { on: on === true, speed: SPIN_SPEEDS.includes(speed) ? speed : SPIN_DEFAULT_SPEED, held: false, wait: 0, ramp: 0 };
+export function spinState({ on = false, speed = SPIN_DEFAULT_SPEED, mode = "turn", span = ROCK_DEFAULT_SPAN } = {}) {
+  return {
+    on: on === true, speed: SPIN_SPEEDS.includes(speed) ? speed : SPIN_DEFAULT_SPEED, mode: SPIN_MODES.includes(mode) ? mode : "turn",
+    span: ROCK_SPANS.includes(span) ? span : ROCK_DEFAULT_SPAN, held: false, wait: 0, ramp: 0, phase: 0, off: 0,
+  };
 }
 
 export function spinTurning(state, { visible = true } = {}) {
@@ -45,7 +51,12 @@ export function spinStep(state, dtMs, { visible = true } = {}) {
     next = { ...next, ramp: next.ramp - r };
     dt -= r;
   }
-  return { angle: angle + (next.speed * dt) / 1000, state: next };
+  const d = angle + (next.speed * dt) / 1000;          // degrees at the mean speed
+  if (next.mode !== "rock") return { angle: d, state: next };
+  const span = next.span > 0 ? next.span : ROCK_DEFAULT_SPAN;
+  const phase = ((next.phase || 0) + d / (4 * span)) % 1;
+  const off = span * Math.sin(2 * Math.PI * phase);
+  return { angle: off - (next.off || 0), state: { ...next, phase, off } };
 }
 
 export function spinHold(state) { return { ...state, held: true }; }
@@ -97,6 +108,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   let keyHandler = null;
   let winAvailable = false, winOpen = false, winSize = 80;
   let vig = { on: false, look: "b", bg: "dark", size: 4, tone: "grey", sat: 30, box: null, can: false };
+  let spinMode = "turn";
   let barVignette = false;       // the toolbar over a vignette: hidden until the round button shows it (never saved)
 
   const bar = el("div", "bv-bar");
@@ -126,6 +138,22 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     const b = button("bv-chip", `${sp}°/s`, `${sp} degrees per second`, () => emit("spin-speed", { speed: sp }));
     b.dataset.speed = String(sp);
     mSpeed.append(b);
+    return b;
+  });
+  const mMotion = el("div", "bv-menu-row");
+  mMotion.append(el("span", null, "Motion"));
+  const motionButtons = [["turn", "Turn", "Turn all the way round"], ["rock", "Rock", "Rock back and forth"]].map(([m, text, title]) => {
+    const b = button("bv-chip", text, title, () => emit("spin-mode", { mode: m }));
+    b.dataset.mode = m;
+    mMotion.append(b);
+    return b;
+  });
+  const mSpan = el("div", "bv-menu-row");
+  mSpan.append(el("span", null, "Rock angle"));
+  const spanButtons = ROCK_SPANS.map((a) => {
+    const b = button("bv-chip", `±${a}°`, `${a} degrees each way`, () => emit("spin-span", { span: a }));
+    b.dataset.span = String(a);
+    mSpan.append(b);
     return b;
   });
   const mMeasure = el("div", "bv-menu-row");
@@ -182,7 +210,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
   const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
   const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
-  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, satRow, mUpdate, mDiag, mRemove);
+  menu.append(mTitle, mCounts, mVersion, mOffline, mMotion, mSpeed, mSpan, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, satRow, mUpdate, mDiag, mRemove);
 
   const picMenu = el("div", "bv-menu bv-picmenu");
   picMenu.hidden = true;
@@ -399,7 +427,8 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     for (const b of [bOpen, bLabels, bSpin, split, bReset]) if (vOn) b.hidden = true;
     if (!vOn) for (const b of [bLabels, bSpin, bReset]) b.hidden = false;
     mRemove.hidden = read || !hasScene || kind !== "powerpoint" || vOn || inWindow;
-    mSpeed.hidden = mMeasure.hidden = vOn;
+    mMotion.hidden = mSpeed.hidden = mMeasure.hidden = vOn;
+    mSpan.hidden = vOn || spinMode !== "rock";
     mXyz.hidden = !hasScene || vOn || phase !== "scene";
     mWindow.hidden = mWinSize.hidden = !winAvailable || inWindow;
     for (const b of winButtons) b.setAttribute("aria-pressed", String(+b.dataset.winsize === winSize));
@@ -582,6 +611,13 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       bSpin.setAttribute("aria-pressed", String(on));
       corner.setAttribute("aria-pressed", String(on));
       for (const b of speedButtons) b.setAttribute("aria-pressed", String(+b.dataset.speed === c.spin?.speed));
+      spinMode = c.spin?.mode === "rock" ? "rock" : "turn";
+      for (const b of motionButtons) b.setAttribute("aria-pressed", String(b.dataset.mode === spinMode));
+      for (const b of spanButtons) b.setAttribute("aria-pressed", String(+b.dataset.span === (c.spin?.span ?? ROCK_DEFAULT_SPAN)));
+      const what = spinMode === "rock" ? "Rocking (R)" : "Slow rotation (R)";
+      bSpin.title = what; corner.title = what;
+      corner.setAttribute("aria-label", spinMode === "rock" ? "Rock" : "Spin");
+      bSpin.textContent = spinMode === "rock" ? "Rock" : "Spin";
       const size = ["s", "m", "l"].includes(c.measureSize) ? c.measureSize : "m";
       for (const b of measureButtons) b.setAttribute("aria-pressed", String(b.dataset.size === size));
       if (c.bar !== undefined) barEdit = c.bar !== false;

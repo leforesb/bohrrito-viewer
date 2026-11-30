@@ -181,7 +181,7 @@ export function start(deps) {
   function controls() {
     ui.setControls({
       view: state.view, kind: state.kind, hasScene: !!state.handle, canOpen: canOpen(), labels: state.labels,
-      spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, bar: state.bar,
+      spin: spinOut(), measureSize: state.measureSize, bar: state.bar,
     });
     state.window = popout?.isOpen() ? "open" : "closed";
     ui.setWindow({ available: windowAvailable() && state.phase === "scene" && !!sceneBytes, open: state.window === "open", size: state.windowSize });
@@ -221,7 +221,7 @@ export function start(deps) {
     savedText = ""; dirty = false; baseView = null;
     sceneBytes = null; sceneTitle = ""; heldView = null; heldScene = null;
     state.vignette = { ...state.vignette, on: false, full: null };
-    setSpin(S.spinState({ on: false, speed: state.spin.speed }));
+    setSpin(S.spinState({ ...spinChoice(), on: false }));
   }
   function fitNow() {
     const [w, h] = ui.frameSize();
@@ -247,6 +247,15 @@ export function start(deps) {
     info();
   }
 
+  const spinChoice = () => ({ speed: state.spin.speed, mode: state.spin.mode, span: state.spin.span });
+  const spinOut = () => ({
+    on: state.spin.on, speed: state.spin.speed, ...(state.spin.mode === "rock" && { mode: "rock" }), ...(state.spin.span !== (S.ROCK_DEFAULT_SPAN ?? 30) && { span: state.spin.span }),
+  });
+  function unrock() {
+    const off = state.spin.mode === "rock" ? state.spin.off || 0 : 0;
+    if (off && state.handle) { try { viewer.camera.rotateBy("y", -off); viewer.requestRender?.(); } catch (_) { /* no camera */ } }
+    state.spin = { ...state.spin, off: 0, phase: 0 };
+  }
   function setSpin(next) {
     state.spin = next;
     if (next.on && !stopTicker) stopTicker = ui.startTicker((dt) => tick(dt));
@@ -290,8 +299,9 @@ export function start(deps) {
   }
   function toggleSpin() {
     if (!state.handle) return;
+    if (state.spin.on) unrock();
     if (state.spin.on && state.view === "edit") markDirty();
-    const next = S.spinState({ on: !state.spin.on, speed: state.spin.speed });
+    const next = S.spinState({ ...spinChoice(), on: !state.spin.on });
     setSpin(next.on ? S.spinDelay(next, SPIN_ON_WAIT_MS) : next);   // switched on: a short wait (the display's rate), then it eases in
     controls();
     touch();
@@ -303,18 +313,23 @@ export function start(deps) {
     if (!state.handle || !baseView) return false;
     state.handle.setView(baseView.camera, baseView.view);
     fitNow();
+    state.spin = { ...state.spin, off: 0, phase: 0 };          // the camera is the centre of a rock again
     try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
     redraw();
     return true;
   }
   function cameraNow() {
-    if (state.handle) { const vs = state.handle.viewState(); return { camera: vs.camera, view: vs.view }; }
-    return heldView;
+    if (!state.handle) return heldView;
+    const off = state.spin.mode === "rock" ? state.spin.off || 0 : 0;
+    if (off) { try { viewer.camera.rotateBy("y", -off); } catch (_) { /* no camera */ } }
+    try { const vs = state.handle.viewState(); return { camera: vs.camera, view: vs.view }; } finally {
+      if (off) { try { viewer.camera.rotateBy("y", off); } catch (_) { /* no camera */ } }
+    }
   }
   function currentView() {
     const cv = cameraNow();
     return {
-      scene: state.sceneId, camera: cv.camera, view: cv.view, labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed },
+      scene: state.sceneId, camera: cv.camera, view: cv.view, labels: state.labels, spin: spinOut(),
       measureSize: state.measureSize, bar: state.bar, windowSize: state.windowSize,
       vignette: {
         on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, full: state.vignette.full, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat,
@@ -421,7 +436,7 @@ export function start(deps) {
       clearPicks();
       if (state.handle) { try { state.handle.dispose(); } catch (e) { console.error("dispose", e); } }
       state.handle = null;
-      setSpin(S.spinState({ on: false, speed: state.spin.speed }));
+      setSpin(S.spinState({ ...spinChoice(), on: false }));
       const place = (sc, sid) => {
         if (state.vignette.on) {
           const h = deps.applyScene(viewer, sc, { id: sid });
@@ -548,7 +563,7 @@ export function start(deps) {
     const cv = cameraNow();
     return {
       mode: state.view, title: sceneTitle, camera: cv?.camera ?? null, view: cv?.view ?? null, labels: state.labels,
-      spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, picks: [...state.picks], cp: state.cp, bar: state.bar,
+      spin: spinOut(), measureSize: state.measureSize, picks: [...state.picks], cp: state.cp, bar: state.bar,
       vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat },
     };
   }
@@ -594,7 +609,7 @@ export function start(deps) {
     fitNow();
     baseView = copyView(state.handle.viewState());
     heldView = null; heldScene = null;
-    setSpin(S.spinState({ on: state.spin.on, speed: state.spin.speed }));
+    setSpin(S.spinState({ ...spinChoice(), on: state.spin.on }));
     state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
     try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
     redraw();
@@ -851,6 +866,20 @@ export function start(deps) {
     state.spin = { ...state.spin, speed };
     controls(); touch();
   });
+  ui.on("spin-mode", ({ mode } = {}) => {
+    if (!["turn", "rock"].includes(mode) || mode === state.spin.mode) return;
+    state.spin = { ...state.spin, mode, phase: 0, off: 0 };
+    if (state.view === "edit") markDirty();
+    controls(); touch();
+  });
+  ui.on("spin-span", ({ span } = {}) => {
+    if (![15, 30, 45, 60].includes(span) || span === state.spin.span) return;
+    const off = state.spin.mode === "rock" && state.spin.off ? state.spin.off * (span / state.spin.span) : 0;
+    if (state.spin.mode === "rock" && state.handle && off !== (state.spin.off || 0)) { try { viewer.camera.rotateBy("y", off - state.spin.off); } catch (_) { /* no camera */ } }
+    state.spin = { ...state.spin, span, off };
+    if (state.view === "edit") markDirty();
+    controls(); touch();
+  });
   ui.on("measure-size", ({ size }) => {
     if (!["s", "m", "l"].includes(size)) return;
     state.measureSize = size;
@@ -866,6 +895,7 @@ export function start(deps) {
     if (!state.handle) return;
     state.handle.resetView();
     fitNow();
+    state.spin = { ...state.spin, off: 0, phase: 0 };          // a rock swings about the reset view
     markDirty(); touch();
   });
   ui.on("remove", () => { remove(); });

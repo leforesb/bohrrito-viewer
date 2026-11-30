@@ -4,6 +4,7 @@ export const PIECE_CHARS = 1_000_000;
 export const MAX_PIECES = 12;
 export const LABEL_MODES = Object.freeze(["off", "heavy", "all"]);
 export const SPIN_SPEEDS = Object.freeze([5, 10, 20]);
+export const ROCK_SPANS = Object.freeze([15, 30, 45, 60]);
 export const MEASURE_SIZES = Object.freeze(["s", "m", "l"]);
 export const WINDOW_SIZES = Object.freeze([60, 80, 100]);
 export const DEFAULT_WINDOW_SIZE = 80;
@@ -69,7 +70,10 @@ export function cleanView(v) {
     camera: { rotation: c.rotation.slice(), center: c.center.slice(), pan: c.pan.slice(), halfHeight: c.halfHeight, projection: c.projection, fov: c.fov },
     view: [v.view[0], v.view[1]],
     labels: LABEL_MODES.includes(v.labels) ? v.labels : "off",
-    spin: { on: spin.on === true, speed: SPIN_SPEEDS.includes(spin.speed) ? spin.speed : 10 },
+    spin: {
+      on: spin.on === true, speed: SPIN_SPEEDS.includes(spin.speed) ? spin.speed : 10,
+      ...(spin.mode === "rock" && { mode: "rock" }), ...(ROCK_SPANS.includes(spin.span) && spin.span !== 30 && { span: spin.span }),
+    },
     measureSize: MEASURE_SIZES.includes(v.measureSize) ? v.measureSize : "m",
     bar: v.bar !== false,
     windowSize: WINDOW_SIZES.includes(v.windowSize) ? v.windowSize : DEFAULT_WINDOW_SIZE,

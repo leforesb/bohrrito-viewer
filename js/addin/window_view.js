@@ -45,7 +45,7 @@ export function startWindow(deps) {
   const controls = () => ui.setControls({
     view: state.mode, kind: "window", hasScene: !!state.handle, labels: state.labels,
     canOpen: canOpenFile(),
-    spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, bar: state.bar,
+    spin: { on: state.spin.on, speed: state.spin.speed, mode: state.spin.mode, span: state.spin.span }, measureSize: state.measureSize, bar: state.bar,
   });
   const canOpenFile = () => state.mode === "edit" && state.phase === "scene" && state.answers && !upload;
   const paintVignette = () => ui.setVignette({ ...state.vignette, can: state.mode === "edit" && !upload });
@@ -276,7 +276,7 @@ export function startWindow(deps) {
     state.handle = deps.applyScene(viewer, scene, { id: token || "window" });
     fitNow();
     state.labels = "off";
-    setSpin(S.spinState({ on: false, speed: state.spin.speed }));
+    setSpin(S.spinState({ speed: state.spin.speed, mode: state.spin.mode, span: state.spin.span, on: false }));
     title = scene.title || "";
     let counts = null;
     try { counts = codec.sceneStats ? codec.sceneStats(scene) : null; } catch (_) { counts = null; }
@@ -287,9 +287,15 @@ export function startWindow(deps) {
     ui.focus?.();
   }
 
+  function unrock() {
+    const off = state.spin.mode === "rock" ? state.spin.off || 0 : 0;
+    if (off && state.handle) { try { viewer.camera.rotateBy("y", -off); viewer.requestRender?.(); } catch (_) { /* no camera */ } }
+    state.spin = { ...state.spin, off: 0, phase: 0 };
+  }
   function toggleSpin() {
     if (!state.handle) return;
-    const next = S.spinState({ on: !state.spin.on, speed: state.spin.speed });
+    if (state.spin.on) unrock();
+    const next = S.spinState({ speed: state.spin.speed, mode: state.spin.mode, span: state.spin.span, on: !state.spin.on });
     setSpin(next.on ? S.spinDelay(next, 400) : next);
     controls();
   }
@@ -331,6 +337,18 @@ export function startWindow(deps) {
     state.spin = { ...state.spin, speed };
     controls();
   });
+  ui.on("spin-mode", ({ mode } = {}) => {
+    if (!["turn", "rock"].includes(mode) || mode === state.spin.mode) return;
+    state.spin = { ...state.spin, mode, phase: 0, off: 0 };
+    controls();
+  });
+  ui.on("spin-span", ({ span } = {}) => {
+    if (![15, 30, 45, 60].includes(span) || span === state.spin.span) return;
+    const off = state.spin.mode === "rock" && state.spin.off ? state.spin.off * (span / state.spin.span) : 0;
+    if (state.spin.mode === "rock" && state.handle && off !== (state.spin.off || 0)) { try { viewer.camera.rotateBy("y", off - state.spin.off); } catch (_) { /* no camera */ } }
+    state.spin = { ...state.spin, span, off };
+    controls();
+  });
   ui.on("measure-size", ({ size } = {}) => {
     if (!["s", "m", "l"].includes(size)) return;
     state.measureSize = size;
@@ -350,6 +368,7 @@ export function startWindow(deps) {
     if (!state.handle) return;
     state.handle.resetView();
     fitNow();
+    state.spin = { ...state.spin, off: 0, phase: 0 };          // a rock swings about the reset view
     try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
   });
   ui.on("zoom", ({ step } = {}) => {
