@@ -207,6 +207,8 @@ body {
 .bv-menu-line { color: #4a5565; overflow-wrap: anywhere; }
 .bv-menu-row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 .bv-menu-row > span { margin-right: 4px; }
+.bv-sat { flex: 1 1 90px; min-width: 90px; margin: 0; accent-color: #3fb8ff; }
+.bv-menu-row > .bv-sat-value { min-width: 2.2em; margin: 0 0 0 4px; text-align: right; font-variant-numeric: tabular-nums; }
 .bv-menu-item { text-align: left; border-color: transparent; padding: 3px 6px; white-space: normal; }
 .bv-check { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 

@@ -96,7 +96,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   let barEdit = true, barRead = false;      // toolbar shown: the edit view's saved choice, the slide show's (starts hidden)
   let keyHandler = null;
   let winAvailable = false, winOpen = false, winSize = 80;
-  let vig = { on: false, look: "b", bg: "dark", size: 12, tone: "pale", can: false };
+  let vig = { on: false, look: "b", bg: "dark", size: 4, tone: "grey", sat: 30, can: false };
   let barVignette = false;       // the toolbar over a vignette: hidden until the round button shows it (never saved)
 
   const bar = el("div", "bv-bar");
@@ -159,17 +159,30 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     });
     return { row, buttons };
   };
-  const lookOf = (o) => ({ look: vig.look, bg: vig.bg, size: vig.size, tone: vig.tone, ...o });
+  const lookOf = (o) => ({ look: vig.look, bg: vig.bg, size: vig.size, tone: vig.tone, sat: vig.sat, ...o });
   const looks = chipRow("Vignette", vigDraw?.looks || [], "look", (id) => emit("vignette-look", lookOf({ look: id })));
   const bgs = chipRow("Background", vigDraw?.bgs || [], "bg", (id) => emit("vignette-look", lookOf({ bg: id })));
   const sizes = chipRow("Text size", vigDraw?.sizes || [], "size", (id) => emit("vignette-look", lookOf({ size: id })));
   const tones = chipRow("Colour", vigDraw?.tones || [], "tone", (id) => emit("vignette-look", lookOf({ tone: id })));
+  const satRow = el("div", "bv-menu-row bv-sat-row");
+  const satInput = el("input", "bv-sat");
+  satInput.type = "range"; satInput.min = "0"; satInput.max = "100"; satInput.step = "5";
+  satInput.setAttribute("aria-label", "Saturation");
+  const satValue = el("span", "bv-sat-value");
+  satRow.append(el("span", null, "Saturation"), satInput, satValue);
+  let satHeld = false;              // being dragged: the slide's answers do not move it under the pointer
+  satInput.addEventListener("input", () => { satValue.textContent = satInput.value; });
+  satInput.addEventListener("pointerdown", () => { satHeld = true; });
+  satInput.addEventListener("change", () => { satHeld = false; emit("vignette-look", lookOf({ sat: +satInput.value })); });
+  satInput.addEventListener("pointerup", () => { satHeld = false; });
+  satInput.addEventListener("blur", () => { satHeld = false; });
+  for (const t of ["pointerdown", "click", "keydown"]) satInput.addEventListener(t, (e) => e.stopPropagation());
   const mXyz = button("bv-menu-item", "Copy XYZ coordinates", "The structure as XYZ text, to paste into another program", () => { closeMenus(); emit("copy-xyz"); });
   mXyz.dataset.act = "copy-xyz";
   const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
   const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
   const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
-  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, mUpdate, mDiag, mRemove);
+  menu.append(mTitle, mCounts, mVersion, mOffline, mSpeed, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, satRow, mUpdate, mDiag, mRemove);
 
   const picMenu = el("div", "bv-menu bv-picmenu");
   picMenu.hidden = true;
@@ -358,10 +371,10 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     if (vOn && vigDraw) {
       const frame = { w: root.clientWidth, h: root.clientHeight };
       const legacy = !!vigDraw.legacyBox?.(vig.look, frame);
-      const key = `${vig.look}/${vig.bg}/${vig.size}/${vig.tone}/${legacy}`;
+      const key = `${vig.look}/${vig.bg}/${vig.size}/${vig.tone}/${vig.sat}/${legacy}`;
       if (key !== vigPainted) {
         vigPainted = key;
-        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg, { size: vig.size, tone: vig.tone, frame });
+        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg, { size: vig.size, tone: vig.tone, sat: vig.sat, frame });
         vignetteEl.dataset.look = vig.look;
         vignetteEl.dataset.bg = vig.bg;
       }
@@ -394,7 +407,8 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     looks.row.hidden = bgs.row.hidden = !((vOn || (inWindow && vig.on)) && vig.can && vigDraw);
     for (const b of looks.buttons) b.setAttribute("aria-pressed", String(b.dataset.look === vig.look));
     for (const b of bgs.buttons) b.setAttribute("aria-pressed", String(b.dataset.bg === vig.bg));
-    sizes.row.hidden = tones.row.hidden = looks.row.hidden || !(vig.look === "view" || vig.look === "xyz");
+    sizes.row.hidden = tones.row.hidden = satRow.hidden = looks.row.hidden || !(vig.look === "view" || vig.look === "xyz");
+    if (!satHeld) { satInput.value = String(vig.sat); satValue.textContent = String(vig.sat); }
     for (const b of sizes.buttons) b.setAttribute("aria-pressed", String(+b.dataset.size === vig.size));
     for (const b of tones.buttons) b.setAttribute("aria-pressed", String(b.dataset.tone === vig.tone));
     mUpdate.hidden = (kind !== "powerpoint" && kind !== "browser") || inWindow;
@@ -576,9 +590,9 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       winAvailable = !!available; winOpen = !!open; winSize = [60, 80, 100].includes(size) ? size : 80;
       paint();
     },
-    setVignette({ on = false, look = "b", bg = "dark", size = 12, tone = "pale", can = false } = {}) {
+    setVignette({ on = false, look = "b", bg = "dark", size = 4, tone = "grey", sat = 30, can = false } = {}) {
       if (!!on !== vig.on) barVignette = false;       // a vignette starts with the toolbar hidden (PowerPoint's picture)
-      vig = { on: !!on, look, bg, size, tone, can: !!can };
+      vig = { on: !!on, look, bg, size, tone, sat, can: !!can };
       paint();
     },
     setInfo({ title = "", counts = null, version = null, offline = "", stored = false, kind: k = kind } = {}) {

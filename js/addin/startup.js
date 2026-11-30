@@ -11,9 +11,10 @@ export const BASE_SAMPLES = 10;
 export const SPIN_ON_WAIT_MS = 400;   // Spin switched on: still this long first (gives the display's frame rate), then the ease-in
 export const LIFECYCLE_MAX = 30;
 const LOOKS = ["b", "logo", "view", "xyz"], BGS = ["dark", "white"], WINDOW_SIZES = [60, 80, 100];
-const TEXT_SIZES = [10, 12, 14, 18, 24], TEXT_SIZE = 12, TONES = ["pale", "grey", "strong", "orange"], TONE = "pale";
+const TEXT_SIZES = [2, 3, 4, 6, 8, 10, 12, 14, 18, 24], TEXT_SIZE = 4, TONES = ["grey", "blue", "orange"], TONE = "grey", SAT = 30;
+const satOf = (x) => (Number.isFinite(x) ? Math.max(0, Math.min(100, Math.round(x))) : null);
 const WORD_LOOKS = ["view", "xyz"];
-const withText = (v) => ({ ...v, size: TEXT_SIZES.includes(v?.size) ? v.size : TEXT_SIZE, tone: TONES.includes(v?.tone) ? v.tone : TONE });
+const withText = (v) => ({ ...v, size: TEXT_SIZES.includes(v?.size) ? v.size : TEXT_SIZE, tone: TONES.includes(v?.tone) ? v.tone : TONE, sat: satOf(v?.sat) ?? SAT });
 const SMALL_BOX_PX = [120, 90];       // a box smaller than this (CSS px) cannot show the structure usefully
 
 export function slowFrameMs(baseMs) {
@@ -137,7 +138,7 @@ export function start(deps) {
     fileInput: "not used yet", picture: "not used yet",
     spinQuality: { frames: "still", at: null, intervals: null, baseMs: null, slowMs: SLOW_FRAME_MS, supersample: null }, lifecycle: [],
     windowSize: 80, window: "closed", windowText: "not available",
-    vignette: { on: false, look: "b", bg: "dark", full: null, size: TEXT_SIZE, tone: TONE },
+    vignette: { on: false, look: "b", bg: "dark", full: null, size: TEXT_SIZE, tone: TONE, sat: SAT },
   };
   let popout = null;
   let sceneBytes = null;            // the file of the scene shown (or kept as a vignette): handed to the window
@@ -311,7 +312,7 @@ export function start(deps) {
     return {
       scene: state.sceneId, camera: cv.camera, view: cv.view, labels: state.labels, spin: { on: state.spin.on, speed: state.spin.speed },
       measureSize: state.measureSize, bar: state.bar, windowSize: state.windowSize,
-      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, full: state.vignette.full, size: state.vignette.size, tone: state.vignette.tone },
+      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, full: state.vignette.full, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat },
     };
   }
   async function saveViewNow({ own = false } = {}) {
@@ -541,7 +542,7 @@ export function start(deps) {
     return {
       mode: state.view, title: sceneTitle, camera: cv?.camera ?? null, view: cv?.view ?? null, labels: state.labels,
       spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, picks: [...state.picks], cp: state.cp, bar: state.bar,
-      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, size: state.vignette.size, tone: state.vignette.tone },
+      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat },
     };
   }
   async function openWindow() {
@@ -566,10 +567,10 @@ export function start(deps) {
     onKey: (dir) => { controls(); if (state.view === "read") goTo(dir); },
     onProblem: (text) => { note("window", { what: "problem" }); controls(); say(text, { kind: "error" }); },
     onFile: (bytes) => openFromWindow(bytes),
-    onVignette: ({ action, look, bg, size, tone } = {}) => {
+    onVignette: ({ action, look, bg, size, tone, sat } = {}) => {
       if (state.view !== "edit") return;
       if ((busy || vigBusy) && action !== "set") return;      // a file from the window is being opened: the window stays
-      if (action === "off") { closeWindow(); setVignette(false); } else if (action === "on") setVignette(true); else setVignetteLook({ look, bg, size, tone });
+      if (action === "off") { closeWindow(); setVignette(false); } else if (action === "on") setVignette(true); else setVignetteLook({ look, bg, size, tone, sat });
     },
   };
 
@@ -648,12 +649,13 @@ export function start(deps) {
       return true;
     } finally { vigBusy = false; }
   }
-  function setVignetteLook({ look, bg, size, tone } = {}) {
+  function setVignetteLook({ look, bg, size, tone, sat } = {}) {
     const next = {
       ...state.vignette, look: LOOKS.includes(look) ? look : state.vignette.look, bg: BGS.includes(bg) ? bg : state.vignette.bg,
       size: TEXT_SIZES.includes(size) ? size : state.vignette.size, tone: TONES.includes(tone) ? tone : state.vignette.tone,
+      sat: satOf(sat) ?? state.vignette.sat,
     };
-    if (["look", "bg", "size", "tone"].every((k) => next[k] === state.vignette[k])) return;
+    if (["look", "bg", "size", "tone", "sat"].every((k) => next[k] === state.vignette[k])) return;
     const was = vigSize(state.vignette.look, state.vignette.size);
     state.vignette = next;
     controls();
@@ -816,7 +818,7 @@ export function start(deps) {
     controls(); touch();
   });
   ui.on("vignette", ({ on } = {}) => { setVignette(on !== false); });
-  ui.on("vignette-look", ({ look, bg, size, tone } = {}) => { setVignetteLook({ look, bg, size, tone }); });
+  ui.on("vignette-look", ({ look, bg, size, tone, sat } = {}) => { setVignetteLook({ look, bg, size, tone, sat }); });
   ui.on("vignette-click", () => {
     if (!windowAvailable() && state.view === "edit" && state.vignette.on) { setVignette(false); return; }
     openWindow();

@@ -333,7 +333,12 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
     const sameAspect = (s) => !!aspect && s.width > 0 && s.height > 0 && Math.abs(s.width / s.height / aspect - 1) <= 0.02;
     const expects = expect ? (Array.isArray(expect) ? expect : [expect]) : null;
     const ofSize = (s) => !!expects && expects.some((e) => Math.abs(s.width - e.width) <= 1 && Math.abs(s.height - e.height) <= 1);
-    const frameLike = (s) => !!aspect && s.width > 0 && s.height > 0 && Math.abs(s.width / s.height / aspect - 1) <= 0.05;
+    const iw = env.innerWidth, ih = env.innerHeight;
+    const frameLike = (s) => {
+      if (!aspect || !(s.width > 0 && s.height > 0)) return false;
+      const a = s.width / s.height, lo = ((iw - 1) / (ih + 1)) * 0.95, hi = ((iw + 1) / Math.max(ih - 1, 0.5)) * 1.05;
+      return a >= lo && a <= hi;
+    };
     const expected = strict ? (s) => ofSize(s) && frameLike(s) : (s) => !expects || ofSize(s) || sameAspect(s);
     let found = null;              // the size before, once the shape is chosen (kept for a late answer)
     try {
