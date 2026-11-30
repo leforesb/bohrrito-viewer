@@ -2,7 +2,9 @@ export const PIECE_CHARS = 200_000;
 export const RECORD_MAX_MS = 120_000;
 export const DB_NAME = "bohrrito-viewer-handover";
 export const STORE_NAME = "scenes";
-const TYPES = new Set(["ready", "got", "done", "close", "key", "vignette", "head", "piece"]);
+const TYPES = new Set(["ready", "got", "done", "close", "key", "vignette", "head", "piece",
+  "file", "file-head", "file-piece", "file-want", "file-got", "opened"]);
+export const fileKey = (token) => `${token}.file`;
 
 export function encode(msg) { return JSON.stringify(msg); }
 export function decode(text) {

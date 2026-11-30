@@ -9,7 +9,7 @@ import { createSheet, sheetOf } from "./sheet.js";
 import { measureLabel } from "./measure.js";
 import { installOverlays } from "./overlays.js";
 import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS } from "./ui.js";
-import { encode, decode, createReceiver, createStore, hex8 } from "./handover.js";
+import { encode, decode, createReceiver, createStore, hex8, splitText, fileKey, PIECE_CHARS } from "./handover.js";
 import { vignetteSvg, vignetteBackground, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
 import { VERSION, BUILD } from "./version.js";
 import { xyzText } from "./xyz.js";
@@ -76,7 +76,7 @@ try { store = createStore({ indexedDB: window.indexedDB ?? null }); } catch (_) 
 const copyText = async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; } };
 const controller = startWindow({
   token, fromStorage: params.get("s") === "1", mode: params.get("m") === "e" ? "edit" : "read", store, link,
-  handover: { encode, decode, createReceiver, hex8 },
+  handover: { encode, decode, createReceiver, hex8, splitText, fileKey, PIECE_CHARS },
   codec, viewer, G, measureLabel, nextPicks, pick: { projectPlan, hitCp, nextPicks }, sheetOf, installOverlays,
   applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
   spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS },

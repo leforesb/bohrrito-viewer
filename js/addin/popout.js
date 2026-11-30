@@ -18,6 +18,7 @@ export function createPopout(deps) {
   const T = deps.timers || { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t) };
   const emit = (name, ...args) => { try { events[name]?.(...args); } catch (e) { console.error(`popout ${name}`, e); } };
   let state = "closed", link = null, token = null, job = null, timer = null;
+  let upload = null;             // a file from the window: {crc, bytes, receiver, timer}
   let last = "none opened yet";
   let closedAt = null;           // when our last window was closed (deps.now)
   const clockNow = deps.now || (() => Date.now());
@@ -35,7 +36,8 @@ export function createPopout(deps) {
   }
   function finish() {
     disarm();
-    if (token && store) store.remove(token);
+    dropUpload();
+    if (token && store) { store.remove(token); if (H.fileKey) store.remove(H.fileKey(token)); }
     if (link) closedAt = clockNow();
     state = "closed"; link = null; token = null; job = null;
   }
@@ -55,9 +57,69 @@ export function createPopout(deps) {
     send({ t: "piece", i, data: job.pieces[i] });
     arm(ANSWER_MS, `piece ${i + 1} of ${job.pieces.length}`);
   }
+  function dropUpload() {
+    if (upload?.timer != null) T.clearTimeout(upload.timer);
+    upload = null;
+  }
+  function armUpload() {
+    if (!upload) return;
+    if (upload.timer != null) T.clearTimeout(upload.timer);
+    upload.timer = T.setTimeout(() => { upload.timer = null; answerFile({ ok: false, text: "the file did not arrive" }); }, ANSWER_MS);
+  }
+  function answerFile(r) {
+    const n = upload?.n;
+    dropUpload();
+    send({ t: "opened", n, ok: !!r?.ok, text: String(r?.text ?? "").slice(0, 300) });
+  }
+  async function takeFile(bytes) {
+    if (!upload) return;
+    const n = upload.n;
+    dropUpload();
+    upload = { busy: true, n };
+    let r;
+    if (typeof events.onFile !== "function") r = { ok: false, text: "this viewer cannot take a file from the window" };
+    else { try { r = await events.onFile(bytes); } catch (e) { r = { ok: false, text: String(e?.message ?? e) }; } }
+    if (state !== "open") { upload = null; return; }
+    upload = null;
+    send({ t: "opened", n, ok: !!r?.ok, warn: !!r?.warn, text: String(r?.text ?? "").slice(0, 300) });
+  }
+  async function onFileMessage(m) {
+    if (m.t === "file") {
+      if (upload) { send({ t: "opened", n: m.n, ok: false, text: "a file is already being opened" }); return; }
+      if (!Number.isInteger(m.bytes) || m.bytes < 1 || typeof m.crc !== "string") { send({ t: "opened", n: m.n, ok: false, text: "the file's description is not readable" }); return; }
+      upload = { crc: m.crc, bytes: m.bytes, receiver: null, timer: null, n: m.n };
+      let rec = null;
+      if (m.have && store && H.fileKey) { try { rec = await store.take(H.fileKey(token)); } catch (_) { rec = null; } }
+      if (!upload || state !== "open") return;
+      const b = rec?.bytes;
+      if (b instanceof Uint8Array && b.length === m.bytes && H.hex8(deps.crc32(b)) === m.crc) { await takeFile(b); return; }
+      if (!H.createReceiver || !deps.base64ToBytes) { answerFile({ ok: false, text: "the file could not be handed over" }); return; }
+      upload.receiver = H.createReceiver({ base64ToBytes: deps.base64ToBytes, crc32: deps.crc32 });
+      send({ t: "file-want", n: upload.n });
+      armUpload();
+    } else if (m.t === "file-head") {
+      if (!upload?.receiver) return;
+      if (!upload.receiver.head(m) || m.bytes !== upload.bytes || m.crc !== upload.crc) { answerFile({ ok: false, text: "the file's first message is not readable" }); return; }
+      armUpload();
+    } else if (m.t === "file-piece") {
+      if (!upload?.receiver) return;
+      const r = upload.receiver.piece(m);
+      if (!r.ok) { answerFile({ ok: false, text: `piece ${(m.i ?? 0) + 1} of the file came out of order` }); return; }
+      send({ t: "file-got", n: upload.n, i: r.i });
+      if (!r.complete) { armUpload(); return; }
+      const res = upload.receiver.result();
+      if (!res.ok) { answerFile({ ok: false, text: `the file was damaged on the way (${res.error})` }); return; }
+      await takeFile(res.bytes);
+    }
+  }
+
   function onMessage(text) {
     const m = H.decode(text);
     if (!m || m.k !== token || !job) return;
+    if (m.t === "file" || m.t === "file-head" || m.t === "file-piece") {
+      if (state === "open" && host.dialog?.messages) onFileMessage(m).catch((e) => { console.error("window file", e); answerFile({ ok: false, text: "the file could not be handed over" }); });
+      return;
+    }
     if (m.t === "ready") {
       disarm();
       if (m.have) {
@@ -95,6 +157,7 @@ export function createPopout(deps) {
     if (!(bytes instanceof Uint8Array) || !bytes.length) return { ok: false, code: "empty", text: "There is no structure to show." };
     state = "opening";
     const mine = token = H.newToken();
+    meta = { ...(meta || {}), answers: !!host.dialog?.messages };
     job = { bytes, meta, pieces: null, how: null };
     const useStore = !!store?.available && host.kind !== "browser";
     let stored = false;

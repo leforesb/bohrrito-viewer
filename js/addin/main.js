@@ -17,7 +17,7 @@ import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, spinTu
 import { collectReport, reportText } from "./diagnostics.js";
 import { createOfflineCopy } from "./sw_register.js";
 import { createPopout } from "./popout.js";
-import { encode, decode, splitText, newToken, hex8, createStore, PIECE_CHARS } from "./handover.js";
+import { encode, decode, splitText, newToken, hex8, createStore, PIECE_CHARS, createReceiver, fileKey } from "./handover.js";
 import { vignetteSvg, vignetteBackground, vignetteSize, VIGNETTE_PT, LOOKS, BGS, LOOK_NAMES, BG_NAMES } from "./vignette.js";
 
 const root = document.getElementById("bv-frame");
@@ -47,8 +47,8 @@ const controller = start({
   }),
   vignettePt: VIGNETTE_PT, vignetteSize, xyzText, copyText,
   popout: (host, events) => createPopout({
-    host, events, store: handoverStore, bytesToBase64: codec.bytesToBase64, crc32: codec.crc32,
-    handover: { encode, decode, splitText, newToken, hex8, PIECE_CHARS },
+    host, events, store: handoverStore, bytesToBase64: codec.bytesToBase64, base64ToBytes: codec.base64ToBytes, crc32: codec.crc32,
+    handover: { encode, decode, splitText, newToken, hex8, PIECE_CHARS, createReceiver, fileKey },
   }),
   fetchBytes: async (path) => {
     const r = await fetch(path, { cache: "no-cache" });

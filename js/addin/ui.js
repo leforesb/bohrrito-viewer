@@ -390,7 +390,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     for (const b of looks.buttons) b.setAttribute("aria-pressed", String(b.dataset.look === vig.look));
     for (const b of bgs.buttons) b.setAttribute("aria-pressed", String(b.dataset.bg === vig.bg));
     mUpdate.hidden = (kind !== "powerpoint" && kind !== "browser") || inWindow;
-    if (inWindow) { bOpen.hidden = true; split.hidden = true; mDiag.hidden = true; mOffline.hidden = true; }
+    if (inWindow) { split.hidden = true; mDiag.hidden = true; mOffline.hidden = true; }   // Open… stays (1.1.4): edit view
     corner.hidden = !(hasScene && phase === "scene") || vOn;
     zoomIn.hidden = zoomOut.hidden = corner.hidden;
     if (corner.hidden) stopZoom();

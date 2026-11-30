@@ -1,4 +1,5 @@
 export const HEAD_MS = 20_000;
+export const FILE_MS = 180_000;         // Open…: no answer from the slide this long after the last message (the slide's
 
 export const MESSAGES = Object.freeze({
   loading: "Loading…",
@@ -6,6 +7,10 @@ export const MESSAGES = Object.freeze({
   noLink: "This window could not reach the viewer in the slide. Close it and open it again.",
   failed: "The structure could not be handed over to this window. Close it and open it again.",
   unreadable: "The structure could not be read in this window.",
+  replace: "Replace the structure in this viewer? The slide gets the new file.",
+  badFile: "This file could not be read as a .bohrview file.",
+  sending: "Opening in the slide…",
+  noAnswer: "The slide did not answer in time: look at the slide, it may still take the file.",
 });
 
 export function windowKeyAction(e, mode) {
@@ -29,16 +34,21 @@ export function startWindow(deps) {
   let title = "";
   const state = {
     phase: "loading", how: null, mode: deps.mode === "edit" ? "edit" : "read", labels: "off", spin: S.spinState(), picks: [], measure: null, measureSize: "m",
-    vignette: { on: false, look: "b", bg: "dark" }, handle: null, cp: null, bar: true,
+    vignette: { on: false, look: "b", bg: "dark" }, handle: null, cp: null, bar: true, answers: true,
   };
   let stopTicker = null, headTimer = null;
+  let upload = null;                 // Open…: {n, scene, bytes, pieces, timer} until the slide answers
+  let late = null;                   // {n, scene}: the attempt the window stopped waiting for
+  let attempts = 0;
   const send = (msg) => { if (!link || !token) return false; try { return link.send(H.encode({ ...msg, k: token })); } catch (_) { return false; } };
   const redraw = () => { try { viewer.overlay?.requestDraw?.(); } catch (_) { /* no overlay */ } };
   const controls = () => ui.setControls({
     view: state.mode, kind: "window", hasScene: !!state.handle, labels: state.labels,
+    canOpen: canOpenFile(),
     spin: { on: state.spin.on, speed: state.spin.speed }, measureSize: state.measureSize, bar: state.bar,
   });
-  const paintVignette = () => ui.setVignette({ ...state.vignette, can: state.mode === "edit" });
+  const canOpenFile = () => state.mode === "edit" && state.phase === "scene" && state.answers && !upload;
+  const paintVignette = () => ui.setVignette({ ...state.vignette, can: state.mode === "edit" && !upload });
   const setMode = (m) => { ui.setView(m, "window"); paintVignette(); };
   function setPhase(phase, text = "") { state.phase = phase; ui.setPhase(phase, { text }); controls(); }
   function armHead() {
@@ -103,6 +113,7 @@ export function startWindow(deps) {
     const m = meta && typeof meta === "object" ? meta : {};
     state.mode = m.mode === "edit" ? "edit" : "read";
     if (typeof m.bar === "boolean") state.bar = m.bar;
+    state.answers = m.answers !== false;
     setMode(state.mode);
     state.handle = deps.applyScene(viewer, scene, { id: token || "window" });
     if (m.camera) state.handle.setView(m.camera, m.view);
@@ -154,6 +165,8 @@ export function startWindow(deps) {
       show(res.bytes, res.meta).then((ok) => send({ t: "done", ok, error: ok ? undefined : "unreadable" }));
     } else if (m.t === "vignette" && m.vignette) {
       setVignetteState(m.vignette);
+    } else if (m.t === "file-want" || m.t === "file-got" || m.t === "opened") {
+      onFileAnswer(m);
     }
   }
 
@@ -182,6 +195,95 @@ export function startWindow(deps) {
     armHead();
   }
 
+  function armFile() {
+    if (!upload) return;
+    if (upload.timer != null) T.clearTimeout(upload.timer);
+    upload.timer = T.setTimeout(() => {
+      upload.timer = null;
+      late = { n: upload.n, scene: upload.scene };
+      endUpload();
+      ui.message(MESSAGES.noAnswer, { kind: "error", sticky: true });
+    }, FILE_MS);
+  }
+  function endUpload() {
+    if (upload?.timer != null) T.clearTimeout(upload.timer);
+    const key = upload?.key;
+    upload = null;
+    if (key && deps.store?.available) { try { deps.store.remove(key); } catch (_) { /* swept later */ } }
+    controls();
+    paintVignette();
+  }
+  function sendPiece(i) {
+    if (!upload?.pieces || i >= upload.pieces.length) return;
+    send({ t: "file-piece", i, data: upload.pieces[i] });
+    armFile();
+  }
+  async function sendFile(input) {
+    if (!canOpenFile()) return false;
+    let bytes = null;
+    try { bytes = input instanceof Uint8Array ? input : new Uint8Array(input); } catch (_) { bytes = null; }
+    let scene = null;
+    try { scene = bytes && bytes.length ? await codec.unpackScene(bytes) : null; } catch (_) { scene = null; }
+    if (!scene) { ui.message(MESSAGES.badFile, { kind: "error", sticky: true }); return false; }
+    const crc = H.hex8(codec.crc32(bytes));
+    upload = { n: ++attempts, scene, bytes, crc, pieces: null, timer: null, key: null };
+    late = null;
+    controls();
+    paintVignette();
+    ui.message(MESSAGES.sending, { kind: "info", sticky: true });
+    let have = false;
+    if (state.how === "shared storage" && deps.store?.available && H.fileKey) {
+      const key = H.fileKey(token);
+      try { have = (await deps.store.put(key, { bytes, crc, meta: {} })) === true; } catch (_) { have = false; }
+      if (have && upload) upload.key = key;
+    }
+    if (!upload) return false;
+    send({ t: "file", n: upload.n, have, bytes: bytes.length, crc });
+    armFile();
+    return true;
+  }
+  function onFileAnswer(m) {
+    if (m.t === "opened" && late && m.n === late.n) {
+      const scene = late.scene;
+      late = null;
+      if (m.ok) { replaceShown(scene); ui.message(m.text || "", { kind: m.warn ? "error" : "info", sticky: !!m.warn }); }
+      return;
+    }
+    if (!upload || (m.n != null && m.n !== upload.n)) return;
+    if (m.t === "file-want") {
+      if (!codec.bytesToBase64 || !H.splitText) { endUpload(); ui.message(MESSAGES.noAnswer, { kind: "error", sticky: true }); return; }
+      const b64 = codec.bytesToBase64(upload.bytes);
+      upload.pieces = H.splitText(b64, H.PIECE_CHARS);
+      send({ t: "file-head", chars: b64.length, bytes: upload.bytes.length, crc: upload.crc, pieces: upload.pieces.length, meta: {} });
+      sendPiece(0);
+    } else if (m.t === "file-got") {
+      if (Number.isInteger(m.i)) sendPiece(m.i + 1);
+      armFile();
+    } else if (m.t === "opened") {
+      const scene = upload.scene;
+      endUpload();
+      if (!m.ok) { ui.message(`The structure was not replaced${m.text ? `: ${m.text}` : "."}`, { kind: "error", sticky: true }); return; }
+      replaceShown(scene);
+      ui.message(m.text || "", { kind: m.warn ? "error" : "info", sticky: !!m.warn });
+    }
+  }
+  function replaceShown(scene) {
+    setPicks([]);
+    if (state.handle) { try { state.handle.dispose(); } catch (e) { console.error("dispose", e); } }
+    state.handle = deps.applyScene(viewer, scene, { id: token || "window" });
+    fitNow();
+    state.labels = "off";
+    setSpin(S.spinState({ on: false, speed: state.spin.speed }));
+    title = scene.title || "";
+    let counts = null;
+    try { counts = codec.sceneStats ? codec.sceneStats(scene) : null; } catch (_) { counts = null; }
+    ui.setInfo?.({ title, counts, version: deps.version ?? null, kind: "window" });
+    controls();
+    try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
+    redraw();
+    ui.focus?.();
+  }
+
   function toggleSpin() {
     if (!state.handle) return;
     const next = S.spinState({ on: !state.spin.on, speed: state.spin.speed });
@@ -208,6 +310,12 @@ export function startWindow(deps) {
   deps.installOverlays?.(viewer, () => ({ handle: state.handle, labels: state.labels, picks: state.picks, measure: state.measure, cp: state.cp, measureSize: state.measureSize }), deps.G);
   ui.setKeyHandler((e) => onKey(e));
   ui.on("close", () => { send({ t: "close" }); });
+  ui.on("open", async () => {
+    if (!canOpenFile()) return;
+    if (state.handle && !(await ui.confirm(MESSAGES.replace, { yes: "Replace" }))) return;
+    ui.pickFile();
+  });
+  ui.on("file", ({ bytes } = {}) => { sendFile(bytes); });
   ui.on("sheet-closed", () => { state.cp = null; redraw(); });
   ui.on("labels", () => {
     if (!state.handle) return;
@@ -248,8 +356,8 @@ export function startWindow(deps) {
     try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
     state.spin = S.spinRelease(S.spinHold(state.spin));
   });
-  ui.on("vignette", ({ on } = {}) => { if (state.mode === "edit") send({ t: "vignette", action: on === false ? "off" : "on" }); });
-  ui.on("vignette-look", ({ look, bg } = {}) => { if (state.mode === "edit") send({ t: "vignette", action: "set", look, bg }); });
+  ui.on("vignette", ({ on } = {}) => { if (state.mode === "edit" && !upload) send({ t: "vignette", action: on === false ? "off" : "on" }); });
+  ui.on("vignette-look", ({ look, bg } = {}) => { if (state.mode === "edit" && !upload) send({ t: "vignette", action: "set", look, bg }); });
   ui.on("resize", () => fitNow());
   ui.on("pointer-down", () => { state.spin = S.spinHold(state.spin); });
   ui.on("pointer-up", () => { if (state.spin.held) state.spin = S.spinRelease(state.spin); });
@@ -257,5 +365,5 @@ export function startWindow(deps) {
   ui.on("shown", () => { state.spin = S.spinDelay(state.spin, S.SPIN_START_MS); });
 
   const ready = begin().catch((e) => { console.error("window start-up failed", e); setPhase("problem", MESSAGES.failed); });
-  return { ready, state, tick, onMessage };
+  return { ready, state, tick, onMessage, sendFile };
 }

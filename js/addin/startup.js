@@ -38,6 +38,7 @@ export const MESSAGES = Object.freeze({
   officeMissing: "The structure saved in this slide cannot be read: Office's script could not be loaded. Open this slide once while online; afterwards it works offline.",
   officeFailed: "The structure saved in this slide cannot be read: PowerPoint did not give access to the slide's data. Close and reopen the presentation.",
   replace: "Replace the structure in this viewer?",
+  windowOpenRefused: "The slide cannot take a file now (only in the edit view, while it is not busy): try again.",
   remove: "Remove the structure from this slide?",
   removed: "Removed — save the presentation to keep the change.",
   noShrink: "The viewer could not change the size of its box",
@@ -396,6 +397,78 @@ export function start(deps) {
     } finally { busy = false; }
   }
 
+  async function openFromWindow(input) {
+    if (busy || vigBusy || !canOpen() || state.phase !== "scene") return { ok: false, text: MESSAGES.windowOpenRefused };
+    busy = true;
+    let ok = false, text = "";
+    try {
+      const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+      let scene;
+      try { scene = await codec.unpackScene(bytes); } catch (e) { return { ok: false, text: openErrorText(e, bytes.length, codec.LIMITS?.maxFileBytes) }; }
+      const id = storage.newId();
+      const before = { id: state.sceneId, scene: state.handle?.scene ?? heldScene, view: cameraNow(), heldView, heldScene, baseView };
+      clearPicks();
+      if (state.handle) { try { state.handle.dispose(); } catch (e) { console.error("dispose", e); } }
+      state.handle = null;
+      setSpin(S.spinState({ on: false, speed: state.spin.speed }));
+      const place = (sc, sid) => {
+        if (state.vignette.on) {
+          const h = deps.applyScene(viewer, sc, { id: sid });
+          const v = copyView(h.viewState());
+          try { h.dispose(); } catch (e) { console.error("dispose", e); }
+          return v;
+        }
+        state.handle = deps.applyScene(viewer, sc, { id: sid });
+        fitNow();
+        return copyView(state.handle.viewState());
+      };
+      try {
+        const v = place(scene, id);
+        if (state.vignette.on) { heldView = v; heldScene = scene; } else { heldView = null; heldScene = null; }
+        baseView = copyView(v);
+      } catch (e) {
+        console.error("open from the window", e);
+        if (state.handle) { try { state.handle.dispose(); } catch (_) { /* gone */ } state.handle = null; }
+        if (!state.vignette.on && before.scene) {
+          try {
+            state.handle = deps.applyScene(viewer, before.scene, { id: before.id });
+            if (before.view) state.handle.setView(before.view.camera, before.view.view);
+            fitNow();
+          } catch (e2) { console.error("restore", e2); state.handle = null; }
+        }
+        heldView = before.heldView; heldScene = before.heldScene; baseView = before.baseView;
+        redraw(); info(); controls();
+        return { ok: false, text: `The structure could not be shown (${String(e?.message ?? e).slice(0, 160)}).` };
+      }
+      state.sceneId = id; state.stored = false; state.verified = null;
+      savedText = ""; dirty = false;
+      sceneBytes = bytes; sceneTitle = scene.title || "";
+      state.labels = "off";
+      note("window", { what: "file opened there" });
+      redraw();
+      info();
+      controls();
+      if (host.kind !== "powerpoint") { ok = true; return { ok, text: "" }; }
+      let r;
+      try { r = await storage.writeScene(host.settings, bytes, { title: scene.title || "", id }); } catch (e) { r = { ok: false, error: String(e?.message ?? e) }; }
+      if (r.ok) {
+        state.stored = true;
+        state.verified = r.verified;
+        ok = true; text = MESSAGES.saved;
+      } else {
+        text = `PowerPoint did not keep the data (${r.error}): the structure is shown but not saved in the slide`;
+        say(text, { kind: "error", sticky: true });
+        ok = true;
+      }
+      info();
+      controls();
+      return { ok, text, warn: !r.ok };
+    } finally {
+      busy = false;
+      if (ok && state.stored && state.vignette.on) { markDirty(); saveViewNow({ own: true }).catch(() => { /* said */ }); }
+    }
+  }
+
   async function requestOpen() {
     if (!canOpen() || busy) return;
     if (state.handle && !(await ui.confirm(MESSAGES.replace, { yes: "Replace" }))) return;
@@ -412,6 +485,7 @@ export function start(deps) {
   async function remove() {
     if (!canOpen() || busy || !state.handle) return false;
     if (!(await ui.confirm(MESSAGES.remove, { yes: "Remove" }))) return false;
+    if (busy || !state.handle) return false;      // a file from the window came meanwhile
     busy = true;
     try {
       if (host.kind === "powerpoint") {
@@ -488,8 +562,10 @@ export function start(deps) {
     },
     onKey: (dir) => { controls(); if (state.view === "read") goTo(dir); },
     onProblem: (text) => { note("window", { what: "problem" }); controls(); say(text, { kind: "error" }); },
+    onFile: (bytes) => openFromWindow(bytes),
     onVignette: ({ action, look, bg } = {}) => {
       if (state.view !== "edit") return;
+      if ((busy || vigBusy) && action !== "set") return;      // a file from the window is being opened: the window stays
       if (action === "off") { closeWindow(); setVignette(false); } else if (action === "on") setVignette(true); else setVignetteLook({ look, bg });
     },
   };
