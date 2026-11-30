@@ -1623,8 +1623,9 @@ export class Viewer {
   atomOutline(i, cam = this.camera) {
     const n = this._n;
     if (!(i >= 0 && i < n) || (this._hidden && this._hidden[i])) return null;
-    const pos = this.getDisplayedPositions();
-    const x = +pos[3 * i], y = +pos[3 * i + 1], z = +pos[3 * i + 2];
+    const k = this._vib ? this._vibNow ?? this.vibrationOffset() : 0, md = k ? this._vib.mode : null;
+    const x = +this._pos[3 * i] + (md ? k * md[3 * i] : 0), y = +this._pos[3 * i + 1] + (md ? k * md[3 * i + 1] : 0),
+      z = +this._pos[3 * i + 2] + (md ? k * md[3 * i + 2] : 0);
     const c = cam.projectPoint([x, y, z]);
     if (!c || !(c[2] >= 0)) return null;
     const E = this._ell;

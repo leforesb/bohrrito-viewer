@@ -2,13 +2,13 @@ import { Viewer } from "../render/viewer.js";
 import { exportHalfHeight } from "../render/export.js";
 import * as codec from "../model/bohrview.js";
 import * as G from "../features/topology/meshes.js";
-import { parseQuery, ZOOM_STEP } from "./startup.js";
+import { parseQuery, ZOOM_STEP, needsMovingFrames, medianOf, FRAME_WINDOW, STALL_MS, BASE_SAMPLES, VIB_WARM_MS } from "./startup.js";
 import { applyScene } from "./scene_view.js";
 import { projectPlan, hitCp, nextPicks } from "./pick.js";
 import { createSheet, sheetOf } from "./sheet.js";
 import { measureLabel } from "./measure.js";
 import { installOverlays } from "./overlays.js";
-import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS, ROCK_DEFAULT_SPAN } from "./ui.js";
+import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS, ROCK_DEFAULT_SPAN } from "./ui.js";
 import { encode, decode, createReceiver, createStore, hex8, splitText, fileKey, PIECE_CHARS } from "./handover.js";
 import { vignetteSvg, vignetteBackground, LOOKS, BGS, LOOK_NAMES, BG_NAMES, TEXT_SIZES, TONES, TONE_NAMES, legacyBox } from "./vignette.js";
 import { VERSION, BUILD } from "./version.js";
@@ -79,7 +79,8 @@ const controller = startWindow({
   handover: { encode, decode, createReceiver, hex8, splitText, fileKey, PIECE_CHARS },
   codec, viewer, G, measureLabel, nextPicks, pick: { projectPlan, hitCp, nextPicks }, sheetOf, installOverlays,
   applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
-  spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, SPIN_START_MS, ROCK_DEFAULT_SPAN },
+  spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS, ROCK_DEFAULT_SPAN },
+  frames: { needsMovingFrames, medianOf, FRAME_WINDOW, STALL_MS, BASE_SAMPLES, VIB_WARM_MS },
   zoomStep: ZOOM_STEP, version: { VERSION, BUILD }, xyzText, copyText,
   ui: createUi(root, {
     canvas, createSheet, role: "window",

@@ -36,6 +36,10 @@ export function reportText(d) {
   const vg = d.vignette;
   const full = vg?.full ? `, the box was ${Math.round(vg.full.width * 10) / 10} × ${Math.round(vg.full.height * 10) / 10} pt` : "";
   add("Vignette", `${vg ? (vg.on ? `on (${vg.look}${vg.look === "view" || vg.look === "xyz" ? ` ${vg.size ?? "?"} pt ${vg.tone ?? "?"} ${vg.sat ?? "?"}` : ""}, ${vg.bg}${full})` : `off (look ${vg.look}, ${vg.bg})`) : "–"}; own shape: ${c.ownShape ?? "–"}`);
+  const vb = d.vibration;
+  const cm = (f) => `${Math.round(Math.abs(f))}${f < 0 ? "i" : ""} cm⁻¹`;
+  add("Vibration", !vb ? "–" : vb.now === "none" || vb.now == null ? "none in this scene"
+    : `${Number.isInteger(vb.index) ? `mode ${vb.index}, ` : ""}${Number.isFinite(vb.freq) ? cm(vb.freq) : "?"}; ${vb.now}; amplitude ${vb.amp ?? 1}×${d.spinQuality?.frames === "moving" ? "; moving frames" : ""}`);
   add("File input", d.fileInput ?? "–");
   lines.push("");
   add("Cross-origin hosts", d.hosts?.length ? d.hosts.join(", ") : "none");
@@ -80,7 +84,7 @@ export async function collectReport({ host = null, state = null, version = null,
     host: null, frame: null, stored: null, selectedFrame: null, hosts: [], offline: null, webgl: null,
     fileInput: state?.fileInput ?? null, picture: state?.picture ?? null, phase: state?.phase ?? null,
     canvas: null, spinQuality: state?.spinQuality ?? null, window: state?.windowText ?? null,
-    vignette: state?.vignette ? { ...state.vignette } : null,
+    vignette: state?.vignette ? { ...state.vignette } : null, vibration: state?.vib ? { ...state.vib } : null,
     lifecycle: Array.isArray(state?.lifecycle) ? state.lifecycle.map((e) => ({ ...e })) : [],
   };
   try {

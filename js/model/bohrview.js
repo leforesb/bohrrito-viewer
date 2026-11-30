@@ -1,5 +1,5 @@
 export const FORMAT = "bohrview";
-export const VERSION = 1;
+export const VERSION = 2;
 export const EXT = "bohrview";
 export const LIMITS = Object.freeze({
   maxFileBytes: 9_000_000,       // 12 stored pieces of 1 MB of base64 in the slide
@@ -254,6 +254,7 @@ const STYLE_KEY_RE = /^[A-Za-z0-9]{1,24}$/;
 const STYLE_STR_RE = /^[#A-Za-z0-9 ,.'"()%+-]*$/;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const LABEL_BAD_RE = /[\u0000-\u001f\u007f/\\:@]/;
+const IRREP_RE = /^[A-Za-z0-9'"_+-]{1,12}$/;
 const STYLE_DEPTH = 4, STYLE_STR = 80, STYLE_ITEMS = 512;
 
 const obj = (fields) => ({
@@ -345,6 +346,10 @@ const SCENE = obj({
   meshes: list(MESH), lines: list(LINE), vectors: list(VECTOR),
   "topology?": TOPOLOGY,
   "colorbar?": obj({ range: nums(2), ramp: RAMP, rampPos: nums(5, 0, 1), unit: { k: "styleStr", max: 16 } }),
+  "vibration?": obj({
+    index: int(1, 1_000_000), freq: num(-1e6, 1e6), "irrep?": str(IRREP_RE, 12), "ir?": num(0), d: arr("f32"),
+    amplitude: num(0.01, 2), period: num(200, 20000),
+  }),
 });
 
 const MEM = { u8: Uint8Array, u32: Uint32Array, i32: Int32Array, f32: Float32Array, idx: Uint32Array, q16: Float32Array, oct16: Float32Array, du32: Uint32Array };
@@ -597,6 +602,10 @@ function checkConsistency(s, P) {
     const r = cb.rampPos;
     if (r[0] !== 0 || r[4] !== 1 || [1, 2, 3, 4].some((k) => r[k] < r[k - 1])) P.add("colorbar.rampPos", "5 increasing positions from 0 to 1 are expected");
   }
+  if (has(s.vibration)) {
+    if (s.version < 2) P.add("vibration", "a vibration needs format version 2");
+    want(s.vibration.d, 3 * n, "vibration.d", "3 n");
+  }
 }
 
 export function validateScene(scene) {
@@ -654,8 +663,14 @@ function encodeNode(spec, v, parent) {
   }
 }
 
+export function versionOf(scene) {
+  return has(scene?.vibration) ? 2 : 1;
+}
+
 export function sceneToJSON(scene) {
-  return JSON.stringify(encodeNode(SCENE, scene, null));
+  const out = encodeNode(SCENE, scene, null);
+  out.version = versionOf(scene);
+  return JSON.stringify(out);
 }
 
 function decodeNode(spec, v) {
@@ -772,7 +787,7 @@ export async function unpackScene(input) {
 
 export function sceneStats(scene) {
   const st = scene?.structure ?? {};
-  const out = { atoms: st.n | 0, bonds: len(st.bonds) > 0 ? len(st.bonds) >> 1 : 0, hidden: 0, meshes: 0, vertices: 0, triangles: 0, lines: 0, vectors: 0, cps: 0, paths: 0, pathPoints: 0, sheets: 0 };
+  const out = { atoms: st.n | 0, bonds: len(st.bonds) > 0 ? len(st.bonds) >> 1 : 0, hidden: 0, meshes: 0, vertices: 0, triangles: 0, lines: 0, vectors: 0, cps: 0, paths: 0, pathPoints: 0, sheets: 0, vibration: has(scene?.vibration) ? 1 : 0 };
   const hid = scene?.display?.hidden;
   if (isList(hid)) for (let i = 0; i < hid.length; i++) if (hid[i]) out.hidden++;
   for (const m of scene?.meshes ?? []) {

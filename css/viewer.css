@@ -209,6 +209,7 @@ body {
 .bv-menu-row > span { margin-right: 4px; }
 .bv-sat { flex: 1 1 90px; min-width: 90px; margin: 0; accent-color: #3fb8ff; }
 .bv-menu-row > .bv-sat-value { min-width: 2.2em; margin: 0 0 0 4px; text-align: right; font-variant-numeric: tabular-nums; }
+.bv-menu-row > .bv-menu-value { color: #4a5565; font-variant-numeric: tabular-nums; }
 .bv-menu-item { text-align: left; border-color: transparent; padding: 3px 6px; white-space: normal; }
 .bv-check { display: flex; gap: 6px; align-items: center; cursor: pointer; }
 

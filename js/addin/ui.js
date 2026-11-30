@@ -7,6 +7,8 @@ export const SPIN_MODES = Object.freeze(["turn", "rock"]);
 export const ROCK_SPANS = Object.freeze([15, 30, 45, 60]);
 export const ROCK_DEFAULT_SPAN = 30;
 export const SPIN_MAX_STEP_MS = 500;
+export const VIB_AMPS = Object.freeze([0.5, 1, 2]);
+export const VIB_DEFAULT_AMP = 1;
 export const FADE_NEAR_PX = 40;      // closer than this: fully visible
 export const FADE_FAR_PX = 160;      // farther than this: invisible
 export const ZOOM_REPEAT_DELAY_MS = 400;   // a + / − button held down: the first repeat after this
@@ -66,6 +68,12 @@ export function spinDelay(state, ms) {
   return { ...state, wait: Math.max(w, state?.wait > 0 ? state.wait : 0), ramp: SPIN_RAMP_MS };
 }
 
+export function freqText(freq) {
+  if (!Number.isFinite(freq)) return "";
+  const f = Math.round(Math.abs(freq));
+  return `${f}${freq < 0 && f > 0 ? "i" : ""} cm⁻¹`;
+}
+
 const group = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 const plural = (n, one, many) => `${group(n)} ${n === 1 ? one : many}`;
 
@@ -109,6 +117,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   let winAvailable = false, winOpen = false, winSize = 80;
   let vig = { on: false, look: "b", bg: "dark", size: 4, tone: "grey", sat: 30, box: null, can: false };
   let spinMode = "turn";
+  let vibInfo = null;            // the scene's vibration (setControls vib) | null
   let barVignette = false;       // the toolbar over a vignette: hidden until the round button shows it (never saved)
 
   const bar = el("div", "bv-bar");
@@ -154,6 +163,24 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     const b = button("bv-chip", `±${a}°`, `${a} degrees each way`, () => emit("spin-span", { span: a }));
     b.dataset.span = String(a);
     mSpan.append(b);
+    return b;
+  });
+  const mVib = el("div", "bv-menu-row");
+  mVib.append(el("span", null, "Vibration"));
+  const vibFreq = el("span", "bv-menu-value");
+  mVib.append(vibFreq);
+  const vibButtons = [[true, "Play", "Play the vibration (V)"], [false, "Pause", "Pause: the structure at rest (V)"]].map(([on, text, title]) => {
+    const b = button("bv-chip", text, title, () => emit("vibration", { on }));
+    b.dataset.vib = on ? "play" : "pause";
+    mVib.append(b);
+    return b;
+  });
+  const mAmp = el("div", "bv-menu-row");
+  mAmp.append(el("span", null, "Amplitude"));
+  const ampButtons = VIB_AMPS.map((a) => {
+    const b = button("bv-chip", `${a}×`, `${a} × the amplitude of the file`, () => emit("vibration-amp", { amp: a }));
+    b.dataset.amp = String(a);
+    mAmp.append(b);
     return b;
   });
   const mMeasure = el("div", "bv-menu-row");
@@ -210,7 +237,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
   const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
   const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
-  menu.append(mTitle, mCounts, mVersion, mOffline, mMotion, mSpeed, mSpan, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, satRow, mUpdate, mDiag, mRemove);
+  menu.append(mTitle, mCounts, mVersion, mOffline, mMotion, mSpeed, mSpan, mVib, mAmp, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, satRow, mUpdate, mDiag, mRemove);
 
   const picMenu = el("div", "bv-menu bv-picmenu");
   picMenu.hidden = true;
@@ -429,6 +456,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     mRemove.hidden = read || !hasScene || kind !== "powerpoint" || vOn || inWindow;
     mMotion.hidden = mSpeed.hidden = mMeasure.hidden = vOn;
     mSpan.hidden = vOn || spinMode !== "rock";
+    mVib.hidden = mAmp.hidden = vOn || !vibInfo || !hasScene;
     mXyz.hidden = !hasScene || vOn || phase !== "scene";
     mWindow.hidden = mWinSize.hidden = !winAvailable || inWindow;
     for (const b of winButtons) b.setAttribute("aria-pressed", String(+b.dataset.winsize === winSize));
@@ -618,6 +646,15 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       bSpin.title = what; corner.title = what;
       corner.setAttribute("aria-label", spinMode === "rock" ? "Rock" : "Spin");
       bSpin.textContent = spinMode === "rock" ? "Rock" : "Spin";
+      const vb = c.vib && typeof c.vib === "object" ? c.vib : null;
+      vibInfo = vb;
+      if (vb) {
+        vibFreq.textContent = freqText(vb.freq);
+        const more = [Number.isInteger(vb.index) ? `mode ${vb.index}` : "", vb.irrep || "", Number.isFinite(vb.ir) ? `IR ${Math.round(vb.ir * 10) / 10} km/mol` : ""].filter(Boolean);
+        mVib.title = more.length ? `Vibration: ${more.join(" · ")}` : "Vibration";
+        for (const b of vibButtons) b.setAttribute("aria-pressed", String((b.dataset.vib === "play") === (vb.on !== false)));
+        for (const b of ampButtons) b.setAttribute("aria-pressed", String(+b.dataset.amp === (VIB_AMPS.includes(vb.amp) ? vb.amp : VIB_DEFAULT_AMP)));
+      }
       const size = ["s", "m", "l"].includes(c.measureSize) ? c.measureSize : "m";
       for (const b of measureButtons) b.setAttribute("aria-pressed", String(b.dataset.size === size));
       if (c.bar !== undefined) barEdit = c.bar !== false;
@@ -710,7 +747,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       raf = win.requestAnimationFrame(step);
       return () => { stopped = true; win.cancelAnimationFrame(raf); doc.removeEventListener("visibilitychange", away); };
     },
-    elements: { bar, menu, card, status, confirmBar, panel, input, corner, zoomIn, zoomOut, toggle, popout: popoutBtn, vignette: vignetteEl },
+    elements: { vibration: mVib, amplitude: mAmp, bar, menu, card, status, confirmBar, panel, input, corner, zoomIn, zoomOut, toggle, popout: popoutBtn, vignette: vignetteEl },
   };
   paint();
   return api;

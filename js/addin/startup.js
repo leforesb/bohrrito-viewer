@@ -10,6 +10,8 @@ export const STALL_MS = 250;
 export const BASE_SAMPLES = 10;
 export const SPIN_ON_WAIT_MS = 400;   // Spin switched on: still this long first (gives the display's frame rate), then the ease-in
 export const LIFECYCLE_MAX = 30;
+export const VIB_WARM_MS = 800;       // a vibration started: its first frames are not watched (the clocks still rising)
+const VIB_AMPS = [0.5, 1, 2], VIB_AMP = 1;
 const LOOKS = ["b", "logo", "view", "xyz"], BGS = ["dark", "white"], WINDOW_SIZES = [60, 80, 100];
 const TEXT_SIZES = [2, 3, 4, 6, 8, 10, 12, 14, 18, 24], TEXT_SIZE = 4, TONES = ["grey", "blue", "orange"], TONE = "grey", SAT = 30;
 const satOf = (x) => (Number.isFinite(x) ? Math.max(0, Math.min(100, Math.round(x))) : null);
@@ -92,6 +94,7 @@ export function keyAction(e, view) {
   if (!e || e.ctrl || e.alt || e.meta) return null;
   const key = String(e.key ?? "");
   if (key === "r" || key === "R") return "spin";
+  if (key === "v" || key === "V") return "vibration";
   if (key === "Escape" || key === "Esc") return "escape";
   if (view !== "read") return null;
   if (["PageDown", "ArrowRight", "ArrowDown", " ", "Spacebar", "Enter", "n", "N"].includes(key)) return "next";
@@ -140,6 +143,7 @@ export function start(deps) {
     spinQuality: { frames: "still", at: null, intervals: null, baseMs: null, slowMs: SLOW_FRAME_MS, supersample: null }, lifecycle: [],
     windowSize: 80, window: "closed", windowText: "not available",
     vignette: { on: false, look: "b", bg: "dark", full: null, size: TEXT_SIZE, tone: TONE, sat: SAT, box: null },
+    vib: { on: true, amp: VIB_AMP, now: "none", index: null, freq: null },
   };
   let popout = null;
   let floor = { width: 0, height: 0 };
@@ -181,7 +185,7 @@ export function start(deps) {
   function controls() {
     ui.setControls({
       view: state.view, kind: state.kind, hasScene: !!state.handle, canOpen: canOpen(), labels: state.labels,
-      spin: spinOut(), measureSize: state.measureSize, bar: state.bar,
+      spin: spinOut(), measureSize: state.measureSize, bar: state.bar, vib: vibCtl(),
     });
     state.window = popout?.isOpen() ? "open" : "closed";
     ui.setWindow({ available: windowAvailable() && state.phase === "scene" && !!sceneBytes, open: state.window === "open", size: state.windowSize });
@@ -222,6 +226,8 @@ export function start(deps) {
     sceneBytes = null; sceneTitle = ""; heldView = null; heldScene = null;
     state.vignette = { ...state.vignette, on: false, full: null };
     setSpin(S.spinState({ ...spinChoice(), on: false }));
+    vibWait = 0;
+    applyVib();
   }
   function fitNow() {
     const [w, h] = ui.frameSize();
@@ -235,6 +241,8 @@ export function start(deps) {
     state.stored = stored;
     state.verified = stored ? true : null;       // read from the slide: its length and checksum were right
     state.labels = "off";
+    state.vib = { ...state.vib, on: true, amp: VIB_AMP };      // a new file plays at its own amplitude
+    vibStart(SPIN_ON_WAIT_MS);
     fitNow();
     baseView = copyView(state.handle.viewState());
     setPhase("scene");
@@ -258,24 +266,28 @@ export function start(deps) {
   }
   function setSpin(next) {
     state.spin = next;
-    if (next.on && !stopTicker) stopTicker = ui.startTicker((dt) => tick(dt));
-    else if (!next.on && stopTicker) { stopTicker(); stopTicker = null; }
+    syncTicker();
+  }
+  function syncTicker() {
+    const run = state.spin.on || (!!vibData() && state.vib.on);
+    if (run && !stopTicker) stopTicker = ui.startTicker((dt) => tick(dt));
+    else if (!run && stopTicker) { stopTicker(); stopTicker = null; }
   }
   function tick(dtMs) {
     if (!state.handle) return 0;
     const visible = ui.visible();
+    vibStep(dtMs, visible);
     if (!movingFrames) watchFrames(dtMs, visible);
     const r = S.spinStep(state.spin, dtMs, { visible });
     state.spin = r.state;
-    if (r.angle) {
-      if (movingFrames) { try { viewer.markMoving?.(); } catch (_) { /* an older renderer */ } }
-      viewer.camera.rotateBy("y", r.angle);
-    }
+    if (movingFrames && (r.angle || vibPlaying())) { try { viewer.markMoving?.(); } catch (_) { /* an older renderer */ } }
+    if (r.angle) viewer.camera.rotateBy("y", r.angle);
     return r.angle;
   }
   function watchFrames(dtMs, visible) {
-    if (!(dtMs > 0) || dtMs >= STALL_MS || !visible || !state.spin.on) { intervals = []; return; }
-    if (!S.spinTurning(state.spin, { visible })) {
+    if (!(dtMs > 0) || dtMs >= STALL_MS || !visible || (!state.spin.on && !(vibData() && state.vib.on))) { intervals = []; return; }
+    const turning = S.spinTurning(state.spin, { visible }), shaking = vibPlaying();
+    if (!turning && !shaking) {
       intervals = [];
       if (!state.spin.held) {             // a drag draws its own frames: not the display's rate
         idleIntervals.push(dtMs);
@@ -283,7 +295,7 @@ export function start(deps) {
       }
       return;
     }
-    if (state.spin.ramp > 0 || idleIntervals.length < BASE_SAMPLES) return;   // the ramp: clocks still rising
+    if ((turning && state.spin.ramp > 0) || (shaking && vibWarm > 0) || idleIntervals.length < BASE_SAMPLES) return;
     intervals.push(dtMs);
     if (intervals.length > FRAME_WINDOW) intervals.splice(0, intervals.length - FRAME_WINDOW);
     const baseMs = medianOf(idleIntervals);
@@ -294,7 +306,7 @@ export function start(deps) {
     let ss = null;
     try { ss = Number.isFinite(viewer.info?.supersample) ? viewer.info.supersample : null; } catch (_) { ss = null; }
     state.spinQuality = { frames: "moving", at: Math.round(now()), intervals: list, baseMs: round(baseMs, 10), slowMs, supersample: ss };
-    note("spin-quality", { frames: "moving", slow: list.filter((x) => x > slowMs).length, of: list.length, baseMs: round(baseMs, 10), slowMs, supersample: ss });
+    note("spin-quality", { frames: "moving", by: turning && shaking ? "rotation+vibration" : shaking ? "vibration" : "rotation", slow: list.filter((x) => x > slowMs).length, of: list.length, baseMs: round(baseMs, 10), slowMs, supersample: ss });
     intervals = [];
   }
   function toggleSpin() {
@@ -303,6 +315,55 @@ export function start(deps) {
     if (state.spin.on && state.view === "edit") markDirty();
     const next = S.spinState({ ...spinChoice(), on: !state.spin.on });
     setSpin(next.on ? S.spinDelay(next, SPIN_ON_WAIT_MS) : next);   // switched on: a short wait (the display's rate), then it eases in
+    controls();
+    touch();
+  }
+
+  let vibWait = 0;                  // ms still at rest before it plays (a restore, the slide show's next visit, Play)
+  let vibWarm = 0;                  // ms of playing left whose frame intervals are not watched
+  let vibPose = "";                 // what the handle was given last: "" (nothing yet / a new handle), "rest/1", "play/2"…
+  let vibStill = false;             // a picture is being rendered: at rest
+  const vibData = () => state.handle?.vibration ?? null;
+  const vibChoice = () => ({ ...(state.vib.on === false && { on: false }), ...(state.vib.amp !== VIB_AMP && { amp: state.vib.amp }) });
+  const vibPlaying = () => !!vibData() && state.vib.on && !(vibWait > 0) && !vibStill && ui.visible();
+  function vibCtl() {
+    const v = vibData();
+    return v ? { on: state.vib.on, amp: state.vib.amp, freq: v.freq, index: v.index ?? null, irrep: v.irrep ?? null, ir: Number.isFinite(v.ir) ? v.ir : null } : null;
+  }
+  function applyVib() {
+    const v = vibData(), playing = vibPlaying();
+    const now = !v ? "none" : vibStill ? "picture" : !state.vib.on ? "paused" : !ui.visible() ? "hidden" : vibWait > 0 ? "waiting" : "playing";
+    const index = v?.index ?? null, freq = Number.isFinite(v?.freq) ? v.freq : null;
+    if (now !== state.vib.now || index !== state.vib.index || freq !== state.vib.freq) state.vib = { ...state.vib, now, index, freq };
+    if (!v) { vibPose = ""; return; }
+    const pose = `${playing ? "play" : "rest"}/${state.vib.amp}`;
+    if (pose === vibPose) return;
+    if (playing && !vibPose.startsWith("play")) vibWarm = VIB_WARM_MS;
+    vibPose = pose;
+    try { state.handle.vibrate({ amp: state.vib.amp, playing }); } catch (e) { console.error("vibration", e); }
+  }
+  function vibStart(waitMs) {
+    vibPose = ""; vibWarm = 0;
+    vibWait = state.vib.on ? waitMs : 0;
+    syncTicker();
+    applyVib();
+  }
+  function vibDelay(ms) {
+    if (vibData() && state.vib.on) vibWait = Math.max(vibWait, ms);
+    applyVib();
+  }
+  function vibStep(dtMs, visible) {
+    const dt = Number.isFinite(dtMs) && dtMs > 0 ? Math.min(dtMs, 500) : 0;
+    if (vibWait > 0) { if (visible && state.vib.on) vibWait = Math.max(0, vibWait - dt); } else if (vibWarm > 0 && vibPlaying()) vibWarm = Math.max(0, vibWarm - dt);
+    applyVib();
+  }
+  function setVibOn(on) {
+    if (!vibData() || !!on === state.vib.on) return;
+    state.vib = { ...state.vib, on: !!on };
+    vibWait = on ? SPIN_ON_WAIT_MS : 0;                // played: a short wait (the display's rate), then from rest
+    if (state.view === "edit") markDirty();
+    syncTicker();
+    applyVib();
     controls();
     touch();
   }
@@ -330,7 +391,7 @@ export function start(deps) {
     const cv = cameraNow();
     return {
       scene: state.sceneId, camera: cv.camera, view: cv.view, labels: state.labels, spin: spinOut(),
-      measureSize: state.measureSize, bar: state.bar, windowSize: state.windowSize,
+      measureSize: state.measureSize, bar: state.bar, windowSize: state.windowSize, vib: vibChoice(),
       vignette: {
         on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, full: state.vignette.full, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat,
         ...(state.vignette.box && !boxUnsure && { box: state.vignette.box }),
@@ -377,7 +438,9 @@ export function start(deps) {
     state.bar = v.bar !== false;
     state.windowSize = WINDOW_SIZES.includes(v.windowSize) ? v.windowSize : 80;
     if (v.vignette) state.vignette = withText({ ...v.vignette, on: false, full: null, box: null });
+    state.vib = { ...state.vib, ...vibSaved(v.vib) };
     setSpin(S.spinState(v.spin));
+    vibStart(S.SPIN_START_MS);
     fitNow();
     savedText = deps.viewText(currentView());
     baseView = copyView(state.handle.viewState());
@@ -388,6 +451,7 @@ export function start(deps) {
     return true;
   }
   const canRead = () => !!host && !host.problem && !!host.settings;
+  const vibSaved = (o) => ({ on: o?.on !== false, amp: VIB_AMPS.includes(o?.amp) ? o.amp : VIB_AMP });
 
   async function openBytes(input) {
     if (busy || !canOpen()) return { ok: false };
@@ -432,11 +496,12 @@ export function start(deps) {
       let scene;
       try { scene = await codec.unpackScene(bytes); } catch (e) { return { ok: false, text: openErrorText(e, bytes.length, codec.LIMITS?.maxFileBytes) }; }
       const id = storage.newId();
-      const before = { id: state.sceneId, scene: state.handle?.scene ?? heldScene, view: cameraNow(), heldView, heldScene, baseView };
+      const before = { id: state.sceneId, scene: state.handle?.scene ?? heldScene, view: cameraNow(), heldView, heldScene, baseView, vib: state.vib };
       clearPicks();
       if (state.handle) { try { state.handle.dispose(); } catch (e) { console.error("dispose", e); } }
       state.handle = null;
       setSpin(S.spinState({ ...spinChoice(), on: false }));
+      state.vib = { ...state.vib, on: true, amp: VIB_AMP };      // a new file plays at its own amplitude
       const place = (sc, sid) => {
         if (state.vignette.on) {
           const h = deps.applyScene(viewer, sc, { id: sid });
@@ -452,6 +517,7 @@ export function start(deps) {
         const v = place(scene, id);
         if (state.vignette.on) { heldView = v; heldScene = scene; } else { heldView = null; heldScene = null; }
         baseView = copyView(v);
+        vibStart(SPIN_ON_WAIT_MS);
       } catch (e) {
         console.error("open from the window", e);
         if (state.handle) { try { state.handle.dispose(); } catch (_) { /* gone */ } state.handle = null; }
@@ -463,6 +529,8 @@ export function start(deps) {
           } catch (e2) { console.error("restore", e2); state.handle = null; }
         }
         heldView = before.heldView; heldScene = before.heldScene; baseView = before.baseView;
+        state.vib = before.vib;
+        vibStart(SPIN_ON_WAIT_MS);
         redraw(); info(); controls();
         return { ok: false, text: `The structure could not be shown (${String(e?.message ?? e).slice(0, 160)}).` };
       }
@@ -529,6 +597,8 @@ export function start(deps) {
     if (state.view === "read" && host.kind === "powerpoint") return null;
     busy = true;
     state.spin = S.spinHold(state.spin);          // paused for the capture
+    vibStill = true;                              // the structure at rest in the picture
+    applyVib();
     say(MESSAGES.rendering, { kind: "info", sticky: true });
     try {
       const [cssW, cssH] = ui.frameSize();
@@ -555,6 +625,8 @@ export function start(deps) {
       return r;
     } finally {
       state.spin = S.spinRelease(state.spin);
+      vibStill = false;
+      applyVib();
       busy = false;
     }
   }
@@ -564,6 +636,7 @@ export function start(deps) {
     return {
       mode: state.view, title: sceneTitle, camera: cv?.camera ?? null, view: cv?.view ?? null, labels: state.labels,
       spin: spinOut(), measureSize: state.measureSize, picks: [...state.picks], cp: state.cp, bar: state.bar,
+      vib: { on: state.vib.on, amp: state.vib.amp }, frames: movingFrames ? "moving" : "still",
       vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat },
     };
   }
@@ -601,6 +674,7 @@ export function start(deps) {
     if (stopTicker) { stopTicker(); stopTicker = null; }
     if (state.handle) { try { state.handle.dispose(); } catch (e) { console.error("dispose", e); } }
     state.handle = null;
+    applyVib();
     redraw();
   }
   function showHeld(scene) {
@@ -611,6 +685,7 @@ export function start(deps) {
     heldView = null; heldScene = null;
     setSpin(S.spinState({ ...spinChoice(), on: state.spin.on }));
     state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
+    vibStart(S.SPIN_START_MS);
     try { viewer.requestRender?.(); } catch (_) { /* no viewer */ }
     redraw();
   }
@@ -766,6 +841,7 @@ export function start(deps) {
     state.labels = v.labels; state.measureSize = v.measureSize || "m"; state.bar = v.bar !== false;
     state.windowSize = WINDOW_SIZES.includes(v.windowSize) ? v.windowSize : 80;
     state.spin = S.spinState(v.spin);
+    state.vib = { ...state.vib, ...vibSaved(v.vib) };
     state.vignette = withText({ ...v.vignette, on: true });
     savedText = deps.viewText(currentView());
     note("view-restored", { vignette: true });
@@ -798,7 +874,8 @@ export function start(deps) {
     state.picks = list; state.cp = null;
     ui.showSheet(null);
     try { viewer.setSelection(list.length ? list : null); } catch (_) { /* no structure */ }
-    state.measure = deps.measureLabel(list, viewer.getDisplayedPositions(), state.handle.names);
+    const pos = state.handle.vibration ? state.handle.scene.structure.pos : viewer.getDisplayedPositions();
+    state.measure = deps.measureLabel(list, pos, state.handle.names);
     redraw();
   }
   function onClick(ev) {
@@ -835,6 +912,7 @@ export function start(deps) {
     if (!host || host.problem) return false;
     const a = keyAction(e, state.view);
     if (a === "spin") { if (state.handle) toggleSpin(); return state.view === "read" || !!state.handle; }
+    if (a === "vibration") { if (vibData()) setVibOn(!state.vib.on); return state.view === "read" || !!vibData(); }
     if (a === "escape") {
       const open = state.cp != null || state.picks.length > 0;
       if (open) clearPicks();
@@ -878,6 +956,14 @@ export function start(deps) {
     if (state.spin.mode === "rock" && state.handle && off !== (state.spin.off || 0)) { try { viewer.camera.rotateBy("y", off - state.spin.off); } catch (_) { /* no camera */ } }
     state.spin = { ...state.spin, span, off };
     if (state.view === "edit") markDirty();
+    controls(); touch();
+  });
+  ui.on("vibration", ({ on } = {}) => { setVibOn(on !== false); });
+  ui.on("vibration-amp", ({ amp } = {}) => {
+    if (!VIB_AMPS.includes(amp) || amp === state.vib.amp) return;
+    state.vib = { ...state.vib, amp };
+    if (state.view === "edit") markDirty();
+    applyVib();
     controls(); touch();
   });
   ui.on("measure-size", ({ size }) => {
@@ -957,10 +1043,12 @@ export function start(deps) {
   ui.on("leave", () => { saveViewNow(); });
   ui.on("blur", () => { saveViewNow(); });
   ui.on("hidden", () => {
+    applyVib();                               // not visible: the vibration at rest
     if (state.view === "read" && state.handle) showBase();
   });
   ui.on("shown", () => {
     if (state.view === "read" && state.handle) state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
+    vibDelay(state.view === "read" ? S.SPIN_START_MS : SPIN_ON_WAIT_MS);
   });
 
   function startOffline() {
@@ -985,7 +1073,7 @@ export function start(deps) {
       state.view = v === "read" ? "read" : "edit";
       note("view", { view: state.view });
       if (state.view === "read" && idleTimer != null) { T.clearTimeout(idleTimer); idleTimer = null; }
-      if (state.view === "read") state.spin = S.spinDelay(state.spin, S.SPIN_START_MS);
+      if (state.view === "read") { state.spin = S.spinDelay(state.spin, S.SPIN_START_MS); vibDelay(S.SPIN_START_MS); }
       closeWindow();
       ui.setView(state.view, host.kind);
       setPhase(state.phase, phaseText, state.problem);

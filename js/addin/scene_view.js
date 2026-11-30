@@ -1,5 +1,15 @@
+export function vibrationOf(scene) {
+  const v = scene?.vibration, n = scene?.structure?.n;
+  if (!v || typeof v !== "object" || !Number.isInteger(n) || n < 1) return null;
+  const d = v.d;
+  if (!d || typeof d.length !== "number" || d.length !== 3 * n) return null;
+  for (let i = 0; i < d.length; i++) if (!Number.isFinite(d[i])) return null;
+  if (!(Number.isFinite(v.amplitude) && v.amplitude > 0) || !(Number.isFinite(v.period) && v.period > 0)) return null;
+  return v;
+}
+
 export function applyScene(viewer, scene, deps) {
-  const { id = "scene", planOf, sceneMeshes, exportHalfHeight } = deps || {};
+  const { id = "scene", planOf, sceneMeshes, exportHalfHeight, vibration: vibOpts = null } = deps || {};
   const st = scene.structure, d = scene.display || {};
   const n = st.n;
   const added = { meshes: [], lines: [], vectors: [] };
@@ -26,6 +36,23 @@ export function applyScene(viewer, scene, deps) {
   viewer.setBondRadii(d.bondRadii ?? null);
   viewer.setVdwSpheres(d.vdw ?? null);
   viewer.setPeriodicBonds(d.periodicBonds === "show" ? "show" : "hide");
+
+  const vib = vibrationOf(scene);
+  let vibNow = null;             // what the renderer has: null (nothing set), "rest", "play"
+  function vibrate({ amp = 1, playing = false } = {}) {
+    if (!vib) return false;
+    const k = Number.isFinite(amp) && amp > 0 ? amp : 1;
+    const spec = { mode: vib.d, amplitude: vib.amplitude * k, period_ms: vib.period };
+    if (!playing) viewer.setVibration({ ...spec, paused: true, phase: 0 });
+    else {
+      if (vibNow !== "play") viewer.setVibration(null);
+      viewer.setVibration({ ...spec, paused: false });
+    }
+    vibNow = playing ? "play" : "rest";
+    return true;
+  }
+  if (vib) vibrate(vibOpts || {});
+  else viewer.setVibration(null);
 
   (scene.meshes || []).forEach((m, i) => {
     const mid = `m${i}`;
@@ -132,6 +159,7 @@ export function applyScene(viewer, scene, deps) {
     for (const mid of added.meshes.splice(0)) { try { viewer.removeMesh(mid); } catch (_) { /* gone */ } }
     for (const lid of added.lines.splice(0)) { try { viewer.removeLines(lid); } catch (_) { /* gone */ } }
     for (const vid of added.vectors.splice(0)) { try { viewer.removeVectors(vid); } catch (_) { /* gone */ } }
+    viewer.setVibration(null);
     viewer.setVdwSpheres(null);
     viewer.setPeriodicBonds("hide");
     viewer.setStructure(null);
@@ -141,6 +169,6 @@ export function applyScene(viewer, scene, deps) {
 
   return {
     id, scene, names: Array.from(st.names || []), plan, look, colorbar: scene.colorbar ?? null, ids: added,
-    fit, setView, resetView, reference, viewState, dispose,
+    vibration: vib, vibrate, fit, setView, resetView, reference, viewState, dispose,
   };
 }

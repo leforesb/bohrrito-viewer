@@ -6,6 +6,7 @@ export const LABEL_MODES = Object.freeze(["off", "heavy", "all"]);
 export const SPIN_SPEEDS = Object.freeze([5, 10, 20]);
 export const ROCK_SPANS = Object.freeze([15, 30, 45, 60]);
 export const MEASURE_SIZES = Object.freeze(["s", "m", "l"]);
+export const VIB_AMPS = Object.freeze([0.5, 1, 2]);
 export const WINDOW_SIZES = Object.freeze([60, 80, 100]);
 export const DEFAULT_WINDOW_SIZE = 80;
 export const VIGNETTE_LOOKS = Object.freeze(["b", "logo", "view", "xyz"]);
@@ -55,6 +56,11 @@ export function cleanVignette(v) {
   return out;
 }
 
+export function cleanVib(v) {
+  const o = v && typeof v === "object" ? v : {};
+  return { ...(o.on === false && { on: false }), ...(VIB_AMPS.includes(o.amp) && o.amp !== 1 && { amp: o.amp }) };
+}
+
 export function cleanView(v) {
   if (!v || typeof v !== "object") return null;
   const c = v.camera;
@@ -65,6 +71,7 @@ export function cleanView(v) {
   if (!(typeof c.fov === "number" && Number.isFinite(c.fov) && c.fov > 0)) return null;
   if (!finiteList(v.view, 2) || !(v.view[0] > 0 && v.view[1] > 0)) return null;
   const spin = v.spin && typeof v.spin === "object" ? v.spin : {};
+  const vib = cleanVib(v.vib);
   return {
     scene: v.scene,
     camera: { rotation: c.rotation.slice(), center: c.center.slice(), pan: c.pan.slice(), halfHeight: c.halfHeight, projection: c.projection, fov: c.fov },
@@ -78,6 +85,7 @@ export function cleanView(v) {
     bar: v.bar !== false,
     windowSize: WINDOW_SIZES.includes(v.windowSize) ? v.windowSize : DEFAULT_WINDOW_SIZE,
     vignette: cleanVignette(v.vignette),
+    ...(Object.keys(vib).length && { vib }),
   };
 }
 
