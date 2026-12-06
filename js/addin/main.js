@@ -19,6 +19,9 @@ import { createOfflineCopy } from "./sw_register.js";
 import { createPopout } from "./popout.js";
 import { encode, decode, splitText, newToken, hex8, createStore, PIECE_CHARS, createReceiver, fileKey } from "./handover.js";
 import { vignetteSvg, vignetteBackground, vignetteSize, VIGNETTE_PT, LOOKS, BGS, LOOK_NAMES, BG_NAMES, TEXT_SIZES, TONES, TONE_NAMES, wordSizes, legacyBox } from "./vignette.js";
+import * as V from "./vignette.js";
+import { cleanLabel } from "./storage.js";
+import { createLabelEditor, canvasMeasure, fontCheck } from "./label_editor.js";
 
 const root = document.getElementById("bv-frame");
 const canvas = document.getElementById("bv-canvas");
@@ -35,6 +38,17 @@ const version = { VERSION, BUILD };
 let handoverStore = null;
 try { handoverStore = createStore({ indexedDB: window.indexedDB ?? null }); } catch (_) { handoverStore = null; }
 
+const measure = canvasMeasure(document);
+const available = fontCheck(document);
+const labelEditor = (frame, opts) => createLabelEditor(frame, {
+  ...opts,
+  draw: {
+    labelOf: V.labelOf, labelSvg: V.labelSvg, measureLabel: V.measureLabel, formulaMarkup: V.formulaMarkup, background: V.vignetteBackground,
+    presets: V.labelPresets, measure: measure || undefined, available, fonts: V.LABEL_FONTS, symbols: V.LABEL_SYMBOLS,
+    limits: { lines: V.LABEL_MAX_LINES, chars: V.LABEL_MAX_CHARS, sizes: V.LABEL_SIZES, lhs: V.LABEL_LHS, pads: V.LABEL_PADS },
+    defaults: { font: V.LABEL_FONT, size: V.LABEL_SIZE, align: V.LABEL_ALIGN, lh: V.LABEL_LH },
+  },
+});
 const controller = start({
   query, detectHost, codec, storage, viewText, viewer, G, version, offline,
   applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
@@ -46,9 +60,15 @@ const controller = start({
     vignette: {
       svg: vignetteSvg, legacyBox, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]),
       sizes: TEXT_SIZES.map((z) => [z, String(z)]), tones: TONES.map((t) => [t, TONE_NAMES[t]]),
+      plain: V.plainLines, editor: labelEditor,
     },
   }),
   vignettePt: VIGNETTE_PT, vignetteSize, vignetteWordSizes: wordSizes, xyzText, copyText,
+  label: {
+    clean: cleanLabel,
+    measure: (l, { title } = {}) => V.measureLabel(l, measure || undefined, { title }),
+    native: (l, o) => V.labelNative(l, o),
+  },
   popout: (host, events) => createPopout({
     host, events, store: handoverStore, bytesToBase64: codec.bytesToBase64, base64ToBytes: codec.base64ToBytes, crc32: codec.crc32,
     handover: { encode, decode, splitText, newToken, hex8, PIECE_CHARS, createReceiver, fileKey },

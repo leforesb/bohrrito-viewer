@@ -58,7 +58,14 @@ vec3 volColor(float val) {
 
 export const MESH_VS = /* glsl */ `#version 300 es
 ${PRELUDE}
+#ifdef SPHERES
+layout(location = 0) in vec2 aCorner;
+layout(location = 4) in vec3 aCenter;
+uniform float uSphereRadius;
+flat out vec4 vSph;           // view-space centre, radius
+#else
 layout(location = 0) in vec3 aPos;
+#endif
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec4 aColor;
 layout(location = 3) in float aScalar;
@@ -75,7 +82,26 @@ out vec3 vNormalV;
 out vec4 vColor;
 out float vScalar;
 void main() {
+#ifdef SPHERES
+  vec3 aPos = aCenter;
+  vec3 C = (uView * vec4(aCenter, 1.0)).xyz;
+  float r = uSphereRadius;
+  vSph = vec4(C, r);
+  vec3 ax = vec3(1.0, 0.0, 0.0), ay = vec3(0.0, 1.0, 0.0);
+  float h = r;
+  if (uOrtho != 1) {
+    float d = length(C);
+    if (d <= r * 1.0001) { gl_Position = OFFSCREEN; return; }   // the eye inside the dot
+    vec3 w = C / d;
+    ax = normalize(cross(abs(w.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), w));
+    ay = cross(w, ax);
+    h = r * d / sqrt(d * d - r * r);
+  }
+  h *= 1.02;                   // a hair larger: the outline's anti-aliased edge stays inside the quad
+  vec4 pv = vec4(C + (aCorner.x * ax + aCorner.y * ay) * h, 1.0);
+#else
   vec4 pv = uView * vec4(aPos, 1.0);
+#endif
   vPosV = pv.xyz;
   vNormalV = uHasNormals == 1 ? mat3(uView) * (aNormal * uFlip) : vec3(0.0);
   vColor = uVertexColor == 1 ? aColor : uMeshColor;
@@ -108,6 +134,9 @@ uniform sampler2D uOpaqueDepth;
 uniform sampler2D uPrevDepth;
 uniform int uPeelIndex;
 #endif
+#ifdef SPHERES
+flat in vec4 vSph;
+#endif
 in vec3 vPosV;
 in vec3 vNormalV;
 in vec4 vColor;
@@ -120,17 +149,37 @@ out vec4 oColor;
 #endif
 
 void main() {
+  vec3 posV = vPosV;
+  float fragZ = gl_FragCoord.z;
+#ifdef SPHERES
+  vec3 ro, rd;
+  viewRay(vPosV, ro, rd);
+  if (uOrtho == 1) ro.z = vSph.z + 2.0 * vSph.w;
+  rd = normalize(rd);
+  vec3 oc = ro - vSph.xyz;
+  float b = dot(oc, rd);
+  vec3 q = oc - b * rd;
+  float hh = vSph.w * vSph.w - dot(q, q);
+  if (hh < 0.0) discard;
+  posV = ro + (-b - sqrt(hh)) * rd;
+  fragZ = windowDepth(posV);
+  gl_FragDepth = fragZ;
+#endif
 #ifdef PICK
   oColor = packPick(3, uMeshId);
   return;
 #else
 #ifdef PEEL
   ivec2 fc = ivec2(gl_FragCoord.xy);
-  if (gl_FragCoord.z >= texelFetch(uOpaqueDepth, fc, 0).r) discard;
-  if (uPeelIndex > 0 && gl_FragCoord.z <= texelFetch(uPrevDepth, fc, 0).r + 3e-7) discard;
+  if (fragZ >= texelFetch(uOpaqueDepth, fc, 0).r) discard;
+  if (uPeelIndex > 0 && fragZ <= texelFetch(uPrevDepth, fc, 0).r + 3e-7) discard;
 #endif
+#ifdef SPHERES
+  vec3 N = (posV - vSph.xyz) / vSph.w;
+#else
   vec3 N = uHasNormals == 1 ? normalize(vNormalV) : normalize(cross(dFdx(vPosV), dFdy(vPosV)));
-  vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-vPosV);
+#endif
+  vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-posV);
   if (dot(N, V) < 0.0) N = -N;         // two-sided lighting
   vec4 base = vColor;
 #ifdef SCALAR
@@ -149,10 +198,10 @@ void main() {
     float sp = pow(max(dot(N, H), 0.0), uMeshShininess);
     col = base.rgb * (uAmbient + uDiffuse * nd) + uMeshSpecular * sp;
   }
-  col = fogCue(col, vPosV.z);
+  col = fogCue(col, posV.z);
   float a = clamp(base.a * uOpacity, 0.0, 1.0) * gFogKeep;
 #ifdef OIT
-  float zw = gl_FragCoord.z;
+  float zw = fragZ;
   float w = clamp(a * max(1e-2, 3e3 * pow(1.0 - zw, 3.0)), 1e-2, 3e3);
   oAccum = vec4(col * a * w, a);
   oWeight = vec4(a * w, 0.0, 0.0, a);

@@ -204,6 +204,7 @@ export function startWindow(deps) {
     state.vignette = {
       on: o.on === true, look: typeof o.look === "string" ? o.look : "b", bg: typeof o.bg === "string" ? o.bg : "dark",
       size: Number.isFinite(o.size) ? o.size : 4, tone: typeof o.tone === "string" ? o.tone : "grey", sat: Number.isFinite(o.sat) ? o.sat : 30,
+      ...(o.label && typeof o.label === "object" && !Array.isArray(o.label) && { label: o.label }),
     };
     paintVignette();
   }
@@ -449,11 +450,12 @@ export function startWindow(deps) {
     state.spin = S.spinRelease(S.spinHold(state.spin));
   });
   ui.on("vignette", ({ on } = {}) => { if (state.mode === "edit" && !upload) send({ t: "vignette", action: on === false ? "off" : "on" }); });
-  ui.on("vignette-look", ({ look, bg, size, tone, sat } = {}) => {
+  ui.on("vignette-look", ({ look, bg, size, tone, sat, label } = {}) => {
     if (state.mode !== "edit" || upload) return;
-    setVignetteState({ ...state.vignette, ...(look != null && { look }), ...(bg != null && { bg }), ...(size != null && { size }), ...(tone != null && { tone }), ...(sat != null && { sat }) });
-    send({ t: "vignette", action: "set", look, bg, size, tone, sat });
+    setVignetteState({ ...state.vignette, ...(look != null && { look }), ...(bg != null && { bg }), ...(size != null && { size }), ...(tone != null && { tone }), ...(sat != null && { sat }), ...(label != null && { label }) });
+    send({ t: "vignette", action: "set", look, bg, size, tone, sat, ...(label != null && { label }) });
   });
+  ui.on("label-place", () => { if (state.mode === "edit" && !upload) send({ t: "vignette", action: "place-text" }); });
   ui.on("resize", () => fitNow());
   ui.on("pointer-down", () => { state.spin = S.spinHold(state.spin); });
   ui.on("pointer-up", () => { if (state.spin.held) state.spin = S.spinRelease(state.spin); });

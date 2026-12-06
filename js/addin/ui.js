@@ -115,7 +115,8 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   let barEdit = true, barRead = false;      // toolbar shown: the edit view's saved choice, the slide show's (starts hidden)
   let keyHandler = null;
   let winAvailable = false, winOpen = false, winSize = 80;
-  let vig = { on: false, look: "b", bg: "dark", size: 4, tone: "grey", sat: 30, box: null, can: false };
+  let vig = { on: false, look: "b", bg: "dark", size: 4, tone: "grey", sat: 30, box: null, can: false, label: null };
+  let infoTitle = "";            // the structure's title (setInfo): the Text look's default text
   let spinMode = "turn";
   let vibInfo = null;            // the scene's vibration (setControls vib) | null
   let barVignette = false;       // the toolbar over a vignette: hidden until the round button shows it (never saved)
@@ -232,12 +233,27 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   satInput.addEventListener("pointerup", () => { satHeld = false; });
   satInput.addEventListener("blur", () => { satHeld = false; });
   for (const t of ["pointerdown", "click", "keydown"]) satInput.addEventListener(t, (e) => e.stopPropagation());
+  const mLabelEdit = button("bv-menu-item", "Edit label…", "The text of the Text vignette, its font, size, colour and background", () => { closeMenus(); openEditor(); });
+  mLabelEdit.dataset.act = "label-edit";
+  const mLabelPlace = button("bv-menu-item", "Place as PowerPoint text", "A PowerPoint text box like the label, over the vignette: sharp in a PDF or print", () => { closeMenus(); emit("label-place"); });
+  mLabelPlace.dataset.act = "label-place";
+  let editor = null;
+  function openEditor() {
+    if (!vigDraw?.editor) return;
+    if (!editor) {
+      editor = vigDraw.editor(root, {
+        win,
+        onApply: (label, bg) => emit("vignette-look", lookOf({ look: "label", bg, label })),
+      });
+    }
+    editor.open({ label: vig.label, bg: vig.bg, title: infoTitle });
+  }
   const mXyz = button("bv-menu-item", "Copy XYZ coordinates", "The structure as XYZ text, to paste into another program", () => { closeMenus(); emit("copy-xyz"); });
   mXyz.dataset.act = "copy-xyz";
   const mUpdate = button("bv-menu-item", "Check for update", null, () => { closeMenus(); emit("update"); });
   const mDiag = button("bv-menu-item", "Diagnostics", null, () => { closeMenus(); emit("diagnostics"); });
   const mRemove = button("bv-menu-item bv-danger", "Remove the structure from this slide", null, () => { closeMenus(); emit("remove"); });
-  menu.append(mTitle, mCounts, mVersion, mOffline, mMotion, mSpeed, mSpan, mVib, mAmp, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, satRow, mUpdate, mDiag, mRemove);
+  menu.append(mTitle, mCounts, mVersion, mOffline, mMotion, mSpeed, mSpan, mVib, mAmp, mMeasure, mXyz, mWindow, mWinSize, mVignette, looks.row, bgs.row, sizes.row, tones.row, satRow, mLabelEdit, mLabelPlace, mUpdate, mDiag, mRemove);
 
   const picMenu = el("div", "bv-menu bv-picmenu");
   picMenu.hidden = true;
@@ -427,17 +443,20 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       const frame = { w: root.clientWidth, h: root.clientHeight };
       const box = vig.box && vig.box.width > 0 && vig.box.height > 0 ? vig.box : null;
       const legacy = !box && !!vigDraw.legacyBox?.(vig.look, frame);
-      const key = `${vig.look}/${vig.bg}/${vig.size}/${vig.tone}/${vig.sat}/${legacy}/${box ? `${box.width}x${box.height}` : ""}`;
+      const label = vig.look === "label" ? vig.label : null;
+      const key = `${vig.look}/${vig.bg}/${vig.size}/${vig.tone}/${vig.sat}/${legacy}/${box ? `${box.width}x${box.height}` : ""}/${label ? JSON.stringify(label) : ""}/${label ? infoTitle : ""}`;
       if (key !== vigPainted) {
         vigPainted = key;
-        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg, { size: vig.size, tone: vig.tone, sat: vig.sat, frame, box });
+        vignetteEl.innerHTML = vigDraw.svg(vig.look, vig.bg, { size: vig.size, tone: vig.tone, sat: vig.sat, frame, box, ...(vig.look === "label" && { label: vig.label || {}, title: infoTitle }) });
         vignetteEl.dataset.look = vig.look;
         vignetteEl.dataset.bg = vig.bg;
+        const words = vig.look === "label" && vigDraw.plain ? vigDraw.plain(vig.label?.text ?? infoTitle).join(" ").trim() : "";
+        if (words) vignetteEl.setAttribute("aria-label", `${words} (open in a window)`); else vignetteEl.removeAttribute("aria-label");
       }
-      const bgc = vigDraw.background(vig.bg);
+      const bgc = vigDraw.background(vig.bg, label);
       vignetteEl.style.background = bgc;
       root.style.background = bgc;
-      doc.body.style.background = vig.bg === "white" ? "#ffffff" : "#0e2439";
+      doc.body.style.background = label?.bgc && /^#[0-9a-fA-F]{6}$/.test(label.bgc) ? label.bgc : vig.bg === "white" ? "#ffffff" : "#0e2439";
       doc.documentElement.style.background = doc.body.style.background;
     } else if (vigPainted !== "off") {
       vigPainted = "off";
@@ -466,6 +485,8 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     for (const b of looks.buttons) b.setAttribute("aria-pressed", String(b.dataset.look === vig.look));
     for (const b of bgs.buttons) b.setAttribute("aria-pressed", String(b.dataset.bg === vig.bg));
     sizes.row.hidden = tones.row.hidden = satRow.hidden = looks.row.hidden || !(vig.look === "view" || vig.look === "xyz");
+    mLabelEdit.hidden = looks.row.hidden || !vigDraw?.editor;
+    mLabelPlace.hidden = looks.row.hidden || vig.look !== "label" || (!inWindow && kind !== "powerpoint");
     if (!satHeld) { satInput.value = String(vig.sat); satValue.textContent = String(vig.sat); }
     for (const b of sizes.buttons) b.setAttribute("aria-pressed", String(+b.dataset.size === vig.size));
     for (const b of tones.buttons) b.setAttribute("aria-pressed", String(b.dataset.tone === vig.tone));
@@ -573,6 +594,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     if (inWindow && (e.key === "Escape" || e.key === "Esc") && (!menu.hidden || !picMenu.hidden)) { e.preventDefault(); e.stopPropagation(); closeMenus(); return; }
     if (confirmDone && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); endConfirm(false); return; }
     if (!panel.hidden) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePanel(); } return; }
+    if (editor?.isOpen()) return;              // the label editor keeps its keys (its own Escape, Ctrl+Enter)
     const t = e.target;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
     if (!keyHandler) return;
@@ -664,12 +686,14 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       winAvailable = !!available; winOpen = !!open; winSize = [60, 80, 100].includes(size) ? size : 80;
       paint();
     },
-    setVignette({ on = false, look = "b", bg = "dark", size = 4, tone = "grey", sat = 30, box = null, can = false } = {}) {
+    setVignette({ on = false, look = "b", bg = "dark", size = 4, tone = "grey", sat = 30, box = null, can = false, label = null } = {}) {
       if (!!on !== vig.on) barVignette = false;       // a vignette starts with the toolbar hidden (PowerPoint's picture)
-      vig = { on: !!on, look, bg, size, tone, sat, box: box ?? null, can: !!can };
+      vig = { on: !!on, look, bg, size, tone, sat, box: box ?? null, can: !!can, label: label && typeof label === "object" ? label : null };
+      if (!vig.can || !vig.on) editor?.close();
       paint();
     },
     setInfo({ title = "", counts = null, version = null, offline = "", stored = false, kind: k = kind } = {}) {
+      infoTitle = typeof title === "string" ? title : "";
       mTitle.textContent = title || (counts ? "Untitled view" : "No structure");
       mCounts.textContent = countsText(counts);
       mCounts.hidden = !counts;
@@ -747,7 +771,9 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       raf = win.requestAnimationFrame(step);
       return () => { stopped = true; win.cancelAnimationFrame(raf); doc.removeEventListener("visibilitychange", away); };
     },
-    elements: { vibration: mVib, amplitude: mAmp, bar, menu, card, status, confirmBar, panel, input, corner, zoomIn, zoomOut, toggle, popout: popoutBtn, vignette: vignetteEl },
+    openLabelEditor: () => openEditor(),
+    labelEditor: () => editor,
+    elements: { vibration: mVib, amplitude: mAmp, bar, menu, card, status, confirmBar, panel, input, corner, zoomIn, zoomOut, toggle, popout: popoutBtn, vignette: vignetteEl, labelEdit: mLabelEdit, labelPlace: mLabelPlace },
   };
   paint();
   return api;

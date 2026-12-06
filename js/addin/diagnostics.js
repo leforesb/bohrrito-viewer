@@ -36,6 +36,12 @@ export function reportText(d) {
   const vg = d.vignette;
   const full = vg?.full ? `, the box was ${Math.round(vg.full.width * 10) / 10} × ${Math.round(vg.full.height * 10) / 10} pt` : "";
   add("Vignette", `${vg ? (vg.on ? `on (${vg.look}${vg.look === "view" || vg.look === "xyz" ? ` ${vg.size ?? "?"} pt ${vg.tone ?? "?"} ${vg.sat ?? "?"}` : ""}, ${vg.bg}${full})` : `off (look ${vg.look}, ${vg.bg})`) : "–"}; own shape: ${c.ownShape ?? "–"}`);
+  const lb = vg?.label;
+  if (lb) {
+    const bx = lb.box ? `box ${Math.round(lb.box.width * 10) / 10} × ${Math.round(lb.box.height * 10) / 10} pt, ${lb.box.lines?.length ?? "?"} line(s)` : "box not measured";
+    add("Vignette label", `${lb.font ?? "Segoe UI"} ${lb.size ?? 12} pt${lb.b ? " bold" : ""}${lb.i ? " italic" : ""}${lb.u ? " underline" : ""}${lb.s ? " strikethrough" : ""}, ${lb.align ?? "center"}, ${bx}`);
+  }
+  add("Place as PowerPoint text", `${c.placeText ?? "–"}${d.labelText && d.labelText !== "not used yet" ? `; ${d.labelText}` : ""}`);
   const vb = d.vibration;
   const cm = (f) => `${Math.round(Math.abs(f))}${f < 0 ? "i" : ""} cm⁻¹`;
   add("Vibration", !vb ? "–" : vb.now === "none" || vb.now == null ? "none in this scene"
@@ -85,6 +91,7 @@ export async function collectReport({ host = null, state = null, version = null,
     fileInput: state?.fileInput ?? null, picture: state?.picture ?? null, phase: state?.phase ?? null,
     canvas: null, spinQuality: state?.spinQuality ?? null, window: state?.windowText ?? null,
     vignette: state?.vignette ? { ...state.vignette } : null, vibration: state?.vib ? { ...state.vib } : null,
+    labelText: state?.labelText ?? null,
     lifecycle: Array.isArray(state?.lifecycle) ? state.lifecycle.map((e) => ({ ...e })) : [],
   };
   try {

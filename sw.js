@@ -1,9 +1,9 @@
 "use strict";
 
 const BUILD = {
- "version": "1.2.0",
- "build": "3f0c37f285bd",
- "cache": "bohrrito-viewer-3f0c37f285bd",
+ "version": "1.3.0",
+ "build": "342f654a358e",
+ "cache": "bohrrito-viewer-342f654a358e",
  "files": [
   "README.md",
   "css/viewer.css",
@@ -17,6 +17,7 @@ const BUILD = {
   "js/addin/diagnostics.js",
   "js/addin/handover.js",
   "js/addin/host.js",
+  "js/addin/label_editor.js",
   "js/addin/main.js",
   "js/addin/measure.js",
   "js/addin/overlays.js",
@@ -43,6 +44,7 @@ const BUILD = {
   "js/model/elements.js",
   "js/render/camera.js",
   "js/render/dashes.js",
+  "js/render/dots.js",
   "js/render/ellipsoids.js",
   "js/render/export.js",
   "js/render/fallback2d.js",

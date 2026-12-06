@@ -12,12 +12,17 @@ export const SPIN_ON_WAIT_MS = 400;   // Spin switched on: still this long first
 export const LIFECYCLE_MAX = 30;
 export const VIB_WARM_MS = 800;       // a vibration started: its first frames are not watched (the clocks still rising)
 const VIB_AMPS = [0.5, 1, 2], VIB_AMP = 1;
-const LOOKS = ["b", "logo", "view", "xyz"], BGS = ["dark", "white"], WINDOW_SIZES = [60, 80, 100];
+const LOOKS = ["b", "logo", "view", "xyz", "label"], BGS = ["dark", "white"], WINDOW_SIZES = [60, 80, 100];
 const TEXT_SIZES = [2, 3, 4, 6, 8, 10, 12, 14, 18, 24], TEXT_SIZE = 4, TONES = ["grey", "blue", "orange"], TONE = "grey", SAT = 30;
 const satOf = (x) => (Number.isFinite(x) ? Math.max(0, Math.min(100, Math.round(x))) : null);
-const WORD_LOOKS = ["view", "xyz"];
+const WORD_LOOKS = ["view", "xyz", "label"];
 const boxOf = (b) => (b && Number.isFinite(b.width) && Number.isFinite(b.height) && b.width > 0 && b.height > 0 ? { width: b.width, height: b.height } : null);
-const withText = (v) => ({ ...v, size: TEXT_SIZES.includes(v?.size) ? v.size : TEXT_SIZE, tone: TONES.includes(v?.tone) ? v.tone : TONE, sat: satOf(v?.sat) ?? SAT, box: boxOf(v?.box) });
+const labelIn = (l) => (l && typeof l === "object" && !Array.isArray(l) ? l : null);
+const withText = (v) => {
+  const o = { ...v, size: TEXT_SIZES.includes(v?.size) ? v.size : TEXT_SIZE, tone: TONES.includes(v?.tone) ? v.tone : TONE, sat: satOf(v?.sat) ?? SAT, box: boxOf(v?.box) };
+  if (!labelIn(o.label)) delete o.label;
+  return o;
+};
 const SMALL_BOX_PX = [120, 90];       // a box smaller than this (CSS px) cannot show the structure usefully
 
 export function slowFrameMs(baseMs) {
@@ -60,6 +65,10 @@ export const MESSAGES = Object.freeze({
   noExample: "The example could not be loaded.",
   slideHint: "Click outside the viewer to continue the slide show.",
   rendering: "Rendering the picture…",
+  labelOnly: "Place as PowerPoint text works for the Text vignette only.",
+  labelNoHost: "Place as PowerPoint text needs PowerPoint (PowerPointApi 1.4).",
+  labelFailed: "The text box could not be placed",
+  labelPlaced: "PowerPoint text placed over the vignette (“Bohrrito label”). For a PDF or print keep it; for the talk hide it in the Selection Pane (Home ▸ Arrange ▸ Selection Pane), so a click reaches the vignette.",
 });
 
 export function safeFilePath(value) {
@@ -141,7 +150,7 @@ export function start(deps) {
     labels: "off", spin: S.spinState(), picks: [], cp: null, measure: null, message: "", measureSize: "m", bar: true,
     fileInput: "not used yet", picture: "not used yet",
     spinQuality: { frames: "still", at: null, intervals: null, baseMs: null, slowMs: SLOW_FRAME_MS, supersample: null }, lifecycle: [],
-    windowSize: 80, window: "closed", windowText: "not available",
+    windowSize: 80, window: "closed", windowText: "not available", labelText: "not used yet",
     vignette: { on: false, look: "b", bg: "dark", full: null, size: TEXT_SIZE, tone: TONE, sat: SAT, box: null },
     vib: { on: true, amp: VIB_AMP, now: "none", index: null, freq: null },
   };
@@ -395,6 +404,7 @@ export function start(deps) {
       vignette: {
         on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, full: state.vignette.full, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat,
         ...(state.vignette.box && !boxUnsure && { box: state.vignette.box }),
+        ...(state.vignette.label && { label: state.vignette.label }),
       },
     };
   }
@@ -637,7 +647,7 @@ export function start(deps) {
       mode: state.view, title: sceneTitle, camera: cv?.camera ?? null, view: cv?.view ?? null, labels: state.labels,
       spin: spinOut(), measureSize: state.measureSize, picks: [...state.picks], cp: state.cp, bar: state.bar,
       vib: { on: state.vib.on, amp: state.vib.amp }, frames: movingFrames ? "moving" : "still",
-      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat },
+      vignette: { on: state.vignette.on, look: state.vignette.look, bg: state.vignette.bg, size: state.vignette.size, tone: state.vignette.tone, sat: state.vignette.sat, ...(state.vignette.label && { label: state.vignette.label }) },
     };
   }
   async function openWindow() {
@@ -662,10 +672,11 @@ export function start(deps) {
     onKey: (dir) => { controls(); if (state.view === "read") goTo(dir); },
     onProblem: (text) => { note("window", { what: "problem" }); controls(); say(text, { kind: "error" }); },
     onFile: (bytes) => openFromWindow(bytes),
-    onVignette: ({ action, look, bg, size, tone, sat } = {}) => {
+    onVignette: ({ action, look, bg, size, tone, sat, label } = {}) => {
       if (state.view !== "edit") return;
+      if (action === "place-text") { placeLabelText(); return; }
       if ((busy || vigBusy) && action !== "set") return;      // a file from the window is being opened: the window stays
-      if (action === "off") { closeWindow(); setVignette(false); } else if (action === "on") setVignette(true); else setVignetteLook({ look, bg, size, tone, sat });
+      if (action === "off") { closeWindow(); setVignette(false); } else if (action === "on") setVignette(true); else setVignetteLook({ look, bg, size, tone, sat, label });
     },
   };
 
@@ -690,13 +701,14 @@ export function start(deps) {
     redraw();
   }
   const vignettePt = Number.isFinite(deps.vignettePt) && deps.vignettePt > 0 ? deps.vignettePt : 36;
-  const vigSize = (look, size = state.vignette.size) => {
-    const s = typeof deps.vignetteSize === "function" ? deps.vignetteSize(look, vignettePt, { size }) : null;
+  const vigSize = (look, size = state.vignette.size, label = state.vignette.label) => {
+    const s = typeof deps.vignetteSize === "function" ? deps.vignetteSize(look, vignettePt, { size, ...(look === "label" && { label, title: sceneTitle }) }) : null;
     return s && s.width > 0 && s.height > 0 ? { width: s.width, height: s.height } : { width: vignettePt, height: vignettePt };
   };
   const vigSizes = () => {
     const words = typeof deps.vignetteWordSizes === "function" ? deps.vignetteWordSizes(vignettePt) : [];
-    return [...LOOKS.map((l) => vigSize(l)), ...words, ...(state.vignette.box ? [state.vignette.box] : []), ...(lastFound ? [lastFound] : [])];
+    const label = state.vignette.label ? [vigSize("label")] : [];
+    return [...LOOKS.filter((l) => l !== "label").map((l) => vigSize(l)), ...label, ...words, ...(state.vignette.box ? [state.vignette.box] : []), ...(lastFound ? [lastFound] : [])];
   };
   let resizeChain = Promise.resolve();
   const queued = (fn) => { const p = resizeChain.then(fn, fn); resizeChain = p.catch(() => {}); return p; };
@@ -809,21 +821,35 @@ export function start(deps) {
     } finally { vigBusy = false; }
   }
   let lookSeq = 0;
-  function setVignetteLook({ look, bg, size, tone, sat } = {}) {
+  function readyLabel(raw) {
+    const L = deps.label?.clean ? deps.label.clean(raw) : labelIn(raw);
+    if (!L) return null;
+    if (!L.box && deps.label?.measure) {
+      let box = null;
+      try { box = deps.label.measure(L, { title: sceneTitle }); } catch (e) { console.error("label measure", e); box = null; }
+      if (box) return deps.label.clean ? deps.label.clean({ ...L, box }) || L : { ...L, box };
+    }
+    return L;
+  }
+  function setVignetteLook({ look, bg, size, tone, sat, label } = {}) {
     const next = {
       ...state.vignette, look: LOOKS.includes(look) ? look : state.vignette.look, bg: BGS.includes(bg) ? bg : state.vignette.bg,
       size: TEXT_SIZES.includes(size) ? size : state.vignette.size, tone: TONES.includes(tone) ? tone : state.vignette.tone,
       sat: satOf(sat) ?? state.vignette.sat,
     };
+    if (labelIn(label)) next.label = readyLabel(label) ?? state.vignette.label;
+    else if (next.look === "label" && !next.label) next.label = readyLabel({ text: sceneTitle || "View" });
+    if (next.label == null) delete next.label;
     if (!WORD_LOOKS.includes(next.look)) next.box = null;          // B and the logo fill their square
-    if (["look", "bg", "size", "tone", "sat"].every((k) => next[k] === state.vignette[k])) return;
-    const was = vigSize(state.vignette.look, state.vignette.size);
+    const sameLabel = JSON.stringify(next.label ?? null) === JSON.stringify(state.vignette.label ?? null);
+    if (sameLabel && ["look", "bg", "size", "tone", "sat"].every((k) => next[k] === state.vignette[k])) return;
+    const was = vigSize(state.vignette.look, state.vignette.size, state.vignette.label);
     const expect = vigSizes();
     state.vignette = next;
     controls();
     popout?.sendVignette?.(state.vignette);
     if (state.view === "edit") { markDirty(); saveViewNow(); }
-    const a = was, z = vigSize(next.look, next.size);
+    const a = was, z = vigSize(next.look, next.size, next.label);
     if (state.view === "edit" && next.on && host?.kind === "powerpoint" && (a.width !== z.width || a.height !== z.height)) {
       const seq = ++lookSeq;
       const live = () => seq === lookSeq && state.vignette.on;
@@ -862,6 +888,19 @@ export function start(deps) {
         if (live()) keepBox(z, r);
       })
       .catch(() => { /* the box stays */ });
+  }
+
+  async function placeLabelText() {
+    const done = (ok, text, kind = ok ? "info" : "error") => { state.labelText = text; say(text, { kind }); return { ok, text }; };
+    if (state.view !== "edit" || state.vignette.look !== "label" || !state.vignette.label) return done(false, MESSAGES.labelOnly);
+    if (host?.kind !== "powerpoint" || typeof host.placeLabelText !== "function" || typeof deps.label?.native !== "function") return done(false, MESSAGES.labelNoHost);
+    const spec = deps.label.native(state.vignette.label, { title: sceneTitle, bg: state.vignette.bg });
+    let r;
+    try { r = await queued(() => host.placeLabelText(spec)); } catch (e) { r = { ok: false, reason: String(e?.message ?? e) }; }
+    note("vignette", { placeText: r?.ok ? "placed" : `failed (${r?.reason ?? "?"})` });
+    if (!r?.ok) return done(false, `${MESSAGES.labelFailed} (${r?.reason ?? "no answer"}).`);
+    const lacks = r.missing?.length ? ` This PowerPoint cannot set ${r.missing.join(", ")} by the add-in: set ${r.missing.length > 1 ? "them" : "it"} in PowerPoint.` : "";
+    return done(true, `${MESSAGES.labelPlaced}${lacks}`, "info");
   }
 
   function selectCp(index) {
@@ -1017,7 +1056,8 @@ export function start(deps) {
     controls(); touch();
   });
   ui.on("vignette", ({ on } = {}) => { setVignette(on !== false); });
-  ui.on("vignette-look", ({ look, bg, size, tone, sat } = {}) => { setVignetteLook({ look, bg, size, tone, sat }); });
+  ui.on("vignette-look", ({ look, bg, size, tone, sat, label } = {}) => { setVignetteLook({ look, bg, size, tone, sat, label }); });
+  ui.on("label-place", () => { placeLabelText(); });
   ui.on("vignette-click", () => {
     if (!windowAvailable() && state.view === "edit" && state.vignette.on) { setVignette(false); return; }
     openWindow();
@@ -1120,6 +1160,6 @@ export function start(deps) {
   return {
     ready, state, host: () => host,
     openBytes, showExample, remove, takePicture, saveViewNow, tick, requestOpen,
-    openWindow, closeWindow, setVignette, setVignetteLook,
+    openWindow, closeWindow, setVignette, setVignetteLook, placeLabelText,
   };
 }

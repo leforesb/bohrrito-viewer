@@ -11,6 +11,8 @@ import { installOverlays } from "./overlays.js";
 import { createUi, spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS, ROCK_DEFAULT_SPAN } from "./ui.js";
 import { encode, decode, createReceiver, createStore, hex8, splitText, fileKey, PIECE_CHARS } from "./handover.js";
 import { vignetteSvg, vignetteBackground, LOOKS, BGS, LOOK_NAMES, BG_NAMES, TEXT_SIZES, TONES, TONE_NAMES, legacyBox } from "./vignette.js";
+import * as V from "./vignette.js";
+import { createLabelEditor, canvasMeasure, fontCheck } from "./label_editor.js";
 import { VERSION, BUILD } from "./version.js";
 import { xyzText } from "./xyz.js";
 import { startWindow } from "./window_view.js";
@@ -73,6 +75,17 @@ viewer.overlay.setNotice(null);
 let store = null;
 try { store = createStore({ indexedDB: window.indexedDB ?? null }); } catch (_) { store = null; }
 
+const measure = canvasMeasure(document);
+const available = fontCheck(document);
+const labelEditor = (frame, opts) => createLabelEditor(frame, {
+  ...opts,
+  draw: {
+    labelOf: V.labelOf, labelSvg: V.labelSvg, measureLabel: V.measureLabel, formulaMarkup: V.formulaMarkup, background: V.vignetteBackground,
+    presets: V.labelPresets, measure: measure || undefined, available, fonts: V.LABEL_FONTS, symbols: V.LABEL_SYMBOLS,
+    limits: { lines: V.LABEL_MAX_LINES, chars: V.LABEL_MAX_CHARS, sizes: V.LABEL_SIZES, lhs: V.LABEL_LHS, pads: V.LABEL_PADS },
+    defaults: { font: V.LABEL_FONT, size: V.LABEL_SIZE, align: V.LABEL_ALIGN, lh: V.LABEL_LH },
+  },
+});
 const copyText = async (text) => { try { await navigator.clipboard.writeText(text); return true; } catch (_) { return false; } };
 const controller = startWindow({
   token, fromStorage: params.get("s") === "1", mode: params.get("m") === "e" ? "edit" : "read", store, link,
@@ -87,6 +100,7 @@ const controller = startWindow({
     vignette: {
       svg: vignetteSvg, legacyBox, background: vignetteBackground, looks: LOOKS.map((l) => [l, LOOK_NAMES[l]]), bgs: BGS.map((b) => [b, BG_NAMES[b]]),
       sizes: TEXT_SIZES.map((z) => [z, String(z)]), tones: TONES.map((t) => [t, TONE_NAMES[t]]),
+      plain: V.plainLines, editor: labelEditor,
     },
   }),
 });

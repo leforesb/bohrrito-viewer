@@ -16,6 +16,7 @@ import { planExport, exportMargin, tileBox, tileFrustum, exportHalfHeight, unpre
 import { Overlay } from "./overlay.js";
 import { Interaction } from "./interaction.js";
 import { drawFallback2D } from "./fallback2d.js";
+import { normalizeSpheres, sphereBounds, quadBuffers, attachFallback, dropFallback, DOT_SHINE_DEFAULT } from "./dots.js";
 import { buildEllipsoids } from "./ellipsoids.js";
 import { dashUniforms } from "./dashes.js";
 import { adpOf, uisoOf, npdOf } from "../model/adp.js";
@@ -1011,6 +1012,7 @@ export class Viewer {
   }
 
   addMesh(id, spec) {
+    if (spec?.spheres) return this._addSphereMesh(id, spec);
     if (!spec || !spec.positions) throw new Error("addMesh: positions required");
     const pos = flat(spec.positions), nrm = flat(spec.normals), idx = flat(spec.indices);
     const m = {
@@ -1037,11 +1039,33 @@ export class Viewer {
     return id;
   }
 
+  _addSphereMesh(id, spec) {
+    const sph = normalizeSpheres(spec.spheres, spec.colors, spec.scalars);
+    const m = { id, spheres: sph, _fallback: null, volume: spec.volume ? normalizeVolume(spec.volume) : null, slot: 0, gpu: null };
+    attachFallback(m);
+    const old = this.meshes.get(id);
+    if (old) this._freeMesh(old);
+    m.slot = this._slot("mesh", id);
+    this._setMeshStyle(m, spec);
+    m.vertexAlpha = Viewer._hasVertexAlpha(sph.colors, sph.n);
+    m.bounds = sphereBounds(sph);
+    this.meshes.set(id, m);
+    if (this.gl) this._uploadMesh(id, m);
+    this._boundsDirty = true;
+    this.requestRender();
+    return id;
+  }
+
+  get dotShine() {
+    const v = Number(this.style?.dots?.shine);
+    return Number.isFinite(v) ? Math.max(0, v) : DOT_SHINE_DEFAULT;
+  }
+
   _setMeshStyle(m, spec) {
     const has = (k) => spec[k] !== undefined;
     if (has("color") || !m.color) m.color = parseColor(spec.color ?? "#e08060");
     if (has("opacity") || m.opacity == null) m.opacity = Math.min(1, Math.max(0, spec.opacity ?? 1));
-    if (has("wireframe") || m.wireframe == null) m.wireframe = !!spec.wireframe;
+    if (has("wireframe") || m.wireframe == null) m.wireframe = !!spec.wireframe && !m.spheres;
     if (has("doubleSided") || m.doubleSided == null) m.doubleSided = spec.doubleSided !== false;
     if (has("visible") || m.visible == null) m.visible = spec.visible !== false;
     if (has("flipNormals") || m.flip == null) m.flip = spec.flipNormals ? -1 : 1;
@@ -1059,9 +1083,10 @@ export class Viewer {
     if (has("ramp") || !m.ramp) m.ramp = (spec.ramp ?? DEFAULT_RAMP).slice(0, 5).map((c) => parseColor(c).slice(0, 3));
     while (m.ramp.length < 5) m.ramp.push(m.ramp[m.ramp.length - 1]);
     if (has("rampPos") || has("ramp") || !m.rampPos) m.rampPos = Viewer._rampPos(spec.rampPos);
-    if (m.scalars && !m.scalarRange) {
+    const values = m.spheres ? m.spheres.scalars : m.scalars;   // (not the fallback mesh of a dot cloud)
+    if (values && !m.scalarRange) {
       let lo = Infinity, hi = -Infinity;
-      for (const v of m.scalars) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      for (const v of values) { if (v < lo) lo = v; if (v > hi) hi = v; }
       m.scalarRange = [lo, hi];
     }
   }
@@ -1090,7 +1115,12 @@ export class Viewer {
     this._setMeshStyle(m, style || {});
     if (m.visible !== wasVisible) this._boundsDirty = true;
     if (style?.colors !== undefined || style?.scalars !== undefined || style?.volume !== undefined) {
-      if (style.colors !== undefined) { m.colors = flat(style.colors) ?? null; m.vertexAlpha = Viewer._hasVertexAlpha(m.colors, m.positions.length / 3); }
+      if (m.spheres) {
+        const sph = m.spheres;
+        if (style.colors !== undefined) { const c = flat(style.colors); sph.colors = c && c.length >= 3 * sph.n ? c : null; m.vertexAlpha = Viewer._hasVertexAlpha(sph.colors, sph.n); }
+        if (style.scalars !== undefined) { const v = flat(style.scalars); sph.scalars = v && v.length >= sph.n ? Float32Array.from(v) : null; }
+        dropFallback(m);
+      } else if (style.colors !== undefined) { m.colors = flat(style.colors) ?? null; m.vertexAlpha = Viewer._hasVertexAlpha(m.colors, m.positions.length / 3); }
       if (style.scalars !== undefined) m.scalars = style.scalars ? Float32Array.from(flat(style.scalars)) : null;
       if (style.volume !== undefined) {
         m.volume = style.volume ? normalizeVolume(style.volume) : null;
@@ -1130,6 +1160,7 @@ export class Viewer {
   }
 
   _uploadMesh(id, m) {
+    if (m.spheres) { this._uploadSpheres(m); return; }
     const gl = this.gl;
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -1178,6 +1209,40 @@ export class Viewer {
     }
     gl.bindVertexArray(null);
     m.gpu = { vao, buffers, count, indexed, vertexColor, hasNormals: !!(m.normals && m.normals.length === m.positions.length), hasScalars: !!(m.scalars && m.scalars.length >= nv), wireVao: null, wireCount: 0, pb, vol: null, worldToTex: null };
+    if (m.volume) this._uploadVolume(m);
+  }
+
+  _uploadSpheres(m) {
+    const gl = this.gl, sph = m.spheres;
+    const q = quadBuffers(sph);
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const buffers = [];
+    buffers.push(createBuffer(gl, q.corners));
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.BYTE, false, 0, 0);
+    const cb = createBuffer(gl, q.centers);
+    buffers.push(cb);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 3, gl.FLOAT, false, 0, 0);
+    let vertexColor = false;
+    if (q.colors) {
+      const u8 = q.colors instanceof Uint8Array;
+      buffers.push(createBuffer(gl, q.colors));
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, q.colorComps, u8 ? gl.UNSIGNED_BYTE : gl.FLOAT, u8, 0, 0);
+      vertexColor = true;
+    }
+    const hasScalars = !!q.scalars;
+    if (hasScalars) {
+      buffers.push(createBuffer(gl, q.scalars));
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
+    }
+    buffers.push(createBuffer(gl, q.indices, gl.STATIC_DRAW, gl.ELEMENT_ARRAY_BUFFER));
+    gl.bindVertexArray(null);
+    m.gpu = { vao, buffers, count: q.indices.length, spheres: true, indexed: true, vertexColor, hasNormals: false, hasScalars,
+      wireVao: null, wireCount: 0, pb: cb, vol: null, worldToTex: null };
     if (m.volume) this._uploadVolume(m);
   }
 
@@ -1987,8 +2052,9 @@ export class Viewer {
     gl.uniform4fv(u.uMeshColor, m.color);
     gl.uniform1f(u.uFlip, m.flip);
     gl.uniform1f(u.uOpacity, m.opacity);
-    gl.uniform1f(u.uMeshSpecular, m.specular);
-    gl.uniform1f(u.uMeshShininess, m.shininess);
+    gl.uniform1f(u.uMeshSpecular, m.spheres ? this.dotShine : m.specular);
+    gl.uniform1f(u.uMeshShininess, m.spheres ? 40 : m.shininess);
+    if (m.spheres) gl.uniform1f(u.uSphereRadius, m.spheres.radius);
     gl.uniform1i(u.uLit, m.lit ? 1 : 0);
     gl.uniform1i(u.uMeshId, m.slot);
     this._meshMapUniforms(p, m);
@@ -2027,6 +2093,10 @@ export class Viewer {
       return;
     }
     gl.bindVertexArray(m.gpu.vao);
+    if (m.gpu.spheres) {
+      if (m.gpu.count) gl.drawElements(gl.TRIANGLES, m.gpu.count, gl.UNSIGNED_INT, 0);
+      return;
+    }
     if (m.doubleSided) gl.disable(gl.CULL_FACE); else { gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); }
     if (m.gpu.indexed) gl.drawElements(gl.TRIANGLES, m.gpu.count, gl.UNSIGNED_INT, 0);
     else gl.drawArrays(gl.TRIANGLES, 0, m.gpu.count);
@@ -2045,6 +2115,7 @@ export class Viewer {
       if (pick) d.PICK = 1;
       if (m.gpu.hasScalars && !pick) d.SCALAR = 1;
       if (m.gpu.vol && !pick) { d.VOLUME = 1; delete d.SCALAR; }
+      if (m.gpu.spheres) d.SPHERES = 1;
       const p = this._prog("mesh", d);
       this._common(p, fp);
       this._meshUniforms(p, m);
@@ -2591,9 +2662,15 @@ export class Viewer {
     for (const face of [gl.FRONT, gl.BACK]) {
       for (const m of this.meshes.values()) {
         if (!m.visible || !m.gpu || m.wireframe || this._meshOpaque(m)) continue;
-        const p = this._prog("mesh", m.gpu.vol ? { VOLUME: 1 } : m.gpu.hasScalars ? { SCALAR: 1 } : {});
+        const d = m.gpu.vol ? { VOLUME: 1 } : m.gpu.hasScalars ? { SCALAR: 1 } : {};
+        if (m.gpu.spheres) {
+          if (face !== gl.BACK) continue;
+          d.SPHERES = 1;
+        }
+        const p = this._prog("mesh", d);
         this._common(p, fp);
         this._meshUniforms(p, m);
+        if (m.gpu.spheres) { gl.disable(gl.CULL_FACE); this._drawMesh(p, m); gl.enable(gl.CULL_FACE); continue; }
         gl.bindVertexArray(m.gpu.vao);
         gl.cullFace(face);
         if (m.gpu.indexed) gl.drawElements(gl.TRIANGLES, m.gpu.count, gl.UNSIGNED_INT, 0);

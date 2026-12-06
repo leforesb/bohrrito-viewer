@@ -55,7 +55,7 @@ function clipboardOf(env) {
 const emptyCalls = () => ({
   activeView: "not asked", viewEvent: "not registered", save: "not used yet", refresh: "not used yet",
   selectedFrame: "not asked", insertImage: "not used yet", copyImage: "not used yet", goToSlide: "not used yet",
-  dialog: "not used yet", ownShape: "not used yet",
+  dialog: "not used yet", ownShape: "not used yet", placeText: "not used yet",
 });
 
 function browserDialog(env, calls) {
@@ -103,6 +103,7 @@ function browserHost(env) {
     dialog: dlg.info,
     openDialog: (url, opts) => dlg.open(url, opts),
     resizeOwnShape: async () => ({ ok: false, reason: "not in PowerPoint" }),
+    placeLabelText: async () => ({ ok: false, reason: "not in PowerPoint" }),
     onViewChanged: () => () => {},
     selectedFrame: async () => null,
     insertImage: async () => { throw new Error("not in PowerPoint"); },
@@ -121,6 +122,7 @@ function unavailableHost(problem, detail = "") {
     dialog: { available: false, messages: false, reason: "PowerPoint is not available" },
     openDialog: async () => { throw Object.assign(new Error("PowerPoint is not available"), { code: "missing" }); },
     resizeOwnShape: async () => ({ ok: false, reason: "PowerPoint is not available" }),
+    placeLabelText: async () => ({ ok: false, reason: "PowerPoint is not available" }),
     onViewChanged: () => () => {},
     selectedFrame: async () => null,
     insertImage: async () => { throw new Error("PowerPoint is not available"); },
@@ -419,6 +421,77 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
       return { ok: true, before: r.before, after, unchanged: !!r.unchanged };
     } catch (e) {
       return fail(errText(e), found);
+    }
+  };
+
+  host.placeLabelText = async (spec) => {
+    const fail = (reason) => { calls.placeText = `failed: ${reason}`; return { ok: false, reason }; };
+    const run = env.PowerPoint?.run;
+    if (typeof run !== "function") return fail("PowerPoint.run is missing");
+    if (supported("PowerPointApi", "1.5") === false) return fail("PowerPointApi 1.5 is not supported");
+    if (!spec || typeof spec.text !== "string" || !spec.text) return fail("no text");
+    const has18 = supported("PowerPointApi", "1.8") === true;
+    const scripts = spec.runs?.some((r) => r.v) ?? false;
+    const missing = has18 ? [] : [...(spec.strike ? ["strikethrough"] : []), ...(scripts ? ["subscript / superscript"] : [])];
+    const appType = env.PowerPoint?.ShapeType?.contentApp ?? "ContentApp";
+    try {
+      const r = await limited(env, run.call(env.PowerPoint, async (ctx) => {
+        const slides = ctx.presentation.getSelectedSlides();
+        slides.load("items");
+        const sel = ctx.presentation.getSelectedShapes();
+        sel.load("items/id");
+        await ctx.sync();
+        if (!slides.items.length) return { reason: "no slide is selected" };
+        const lists = slides.items.map((sl) => { const sh = sl.shapes; sh.load("items/id,items/type,items/left,items/top,items/width,items/height"); return sh; });
+        await ctx.sync();
+        const apps = lists.flatMap((sh) => sh.items.filter((x) => x.type === appType).map((x) => [x, sh]));
+        const selected = new Set(sel.items.map((x) => x.id));
+        let mine = ownId ? apps.find(([x]) => x.id === ownId) : null;
+        if (ownId && !mine) return { reason: "the slide of this viewer is not selected" };
+        if (!mine && apps.length === 1) mine = apps[0];
+        if (!mine) { const chosen = apps.filter(([x]) => selected.has(x.id)); if (chosen.length === 1) mine = chosen[0]; }
+        if (!mine) return { reason: apps.length ? `${apps.length} add-in shapes on this slide; select this one first` : "no add-in shape on this slide" };
+        const [shape, shapes] = mine;
+        const where = { left: +shape.left, top: +shape.top, width: Math.max(+shape.width, 4), height: Math.max(+shape.height, 4) };
+        const tb = shapes.addTextBox(spec.text, where);
+        try { tb.name = "Bohrrito label"; } catch (_) { /* a name is a nicety */ }
+        const tf = tb.textFrame;
+        try {
+          tf.autoSizeSetting = "AutoSizeNone";
+          tf.wordWrap = false;
+          tf.verticalAlignment = "Middle";
+          for (const side of ["leftMargin", "rightMargin", "topMargin", "bottomMargin"]) tf[side] = Math.max(0, +spec.pad || 0);
+        } catch (_) { /* the text box's defaults */ }
+        const font = tf.textRange.font;
+        font.name = spec.font;
+        font.size = spec.size;
+        font.color = spec.color;
+        font.bold = !!spec.bold;
+        font.italic = !!spec.italic;
+        font.underline = spec.underline ? "Single" : "None";
+        try { tf.textRange.paragraphFormat.horizontalAlignment = spec.align; } catch (_) { /* left */ }
+        try { if (spec.fill) tb.fill.setSolidColor(spec.fill); } catch (_) { /* no fill */ }
+        await ctx.sync();
+        let n = 0;
+        for (const x of spec.runs || []) {
+          const own = x.b !== !!spec.bold || x.i !== !!spec.italic || (has18 && x.v);
+          if (!own || !(x.length > 0)) continue;
+          const f = tf.textRange.getSubstring(x.start, x.length).font;
+          if (x.b !== !!spec.bold) f.bold = x.b;
+          if (x.i !== !!spec.italic) f.italic = x.i;
+          if (has18 && x.v === "sub") f.subscript = true;
+          if (has18 && x.v === "sup") f.superscript = true;
+          n++;
+        }
+        if (has18 && spec.strike) tf.textRange.font.strikethrough = true;
+        if (n || (has18 && spec.strike)) await ctx.sync();
+        return { where, runs: n };
+      }), 8000, "no answer from PowerPoint in 8 s");
+      if (!r || r.reason) return fail(r?.reason ?? "no answer");
+      calls.placeText = `placed (${pt(r.where.width)} × ${pt(r.where.height)} pt at (${pt(r.where.left)}, ${pt(r.where.top)}), ${r.runs} run${r.runs === 1 ? "" : "s"} styled${missing.length ? `; not supported: ${missing.join(", ")}` : ""})`;
+      return { ok: true, where: r.where, missing };
+    } catch (e) {
+      return fail(errText(e));
     }
   };
 

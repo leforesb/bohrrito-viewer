@@ -9,7 +9,7 @@ export const MEASURE_SIZES = Object.freeze(["s", "m", "l"]);
 export const VIB_AMPS = Object.freeze([0.5, 1, 2]);
 export const WINDOW_SIZES = Object.freeze([60, 80, 100]);
 export const DEFAULT_WINDOW_SIZE = 80;
-export const VIGNETTE_LOOKS = Object.freeze(["b", "logo", "view", "xyz"]);
+export const VIGNETTE_LOOKS = Object.freeze(["b", "logo", "view", "xyz", "label"]);
 export const VIGNETTE_BGS = Object.freeze(["dark", "white"]);
 export const VIGNETTE_SIZES = Object.freeze([2, 3, 4, 6, 8, 10, 12, 14, 18, 24]);
 export const VIGNETTE_TONES = Object.freeze(["grey", "blue", "orange"]);
@@ -53,7 +53,35 @@ export function cleanVignette(v) {
   if (tone !== "grey") { out.tone = tone; out.sat = s; } else if (s !== 30) out.sat = s;
   const b = o.box && typeof o.box === "object" ? o.box : null;
   if (b && points(b.width) && points(b.height)) out.box = { width: b.width, height: b.height };
+  const label = cleanLabel(o.label);
+  if (label) out.label = label;
   return out;
+}
+
+export const LABEL_DEFAULTS = Object.freeze({ font: "Segoe UI", size: 12, align: "center", lh: 1.15 });
+const FONT_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$/u;
+const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const num = (x) => typeof x === "number" && Number.isFinite(x);
+export function cleanLabel(v) {
+  if (!v || typeof v !== "object") return null;
+  const out = {};
+  if (typeof v.text === "string") {
+    const t = v.text.replace(/\r\n?/g, "\n").replace(/\t/g, " ").replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "");
+    out.text = t.split("\n").slice(0, 8).join("\n").slice(0, 500);
+  }
+  if (typeof v.font === "string" && FONT_RE.test(v.font) && v.font.trim() === v.font && v.font !== LABEL_DEFAULTS.font) out.font = v.font;
+  if (num(v.size)) { const z = Math.round(Math.max(2, Math.min(96, v.size)) * 2) / 2; if (z !== LABEL_DEFAULTS.size) out.size = z; }
+  for (const k of ["b", "i", "u", "s"]) if (v[k] === true) out[k] = true;
+  if (v.align === "left" || v.align === "right") out.align = v.align;
+  if (typeof v.color === "string" && COLOR_RE.test(v.color)) out.color = v.color.toLowerCase();
+  if (num(v.lh)) { const l = Math.round(Math.max(1, Math.min(2, v.lh)) * 100) / 100; if (l !== LABEL_DEFAULTS.lh) out.lh = l; }
+  if (num(v.pad)) out.pad = Math.round(Math.max(0, Math.min(10, v.pad)) * 10) / 10;
+  if (typeof v.bgc === "string" && COLOR_RE.test(v.bgc)) out.bgc = v.bgc.toLowerCase();
+  const b = v.box && typeof v.box === "object" ? v.box : null;
+  const pt = (x) => num(x) && x > 0 && x <= 4000;
+  if (b && pt(b.width) && pt(b.height) && num(b.asc) && b.asc >= 0 && b.asc <= b.height && Array.isArray(b.lines) && b.lines.length <= 8
+    && b.lines.every((w) => num(w) && w >= 0 && w <= 4000)) out.box = { width: b.width, height: b.height, asc: b.asc, lines: b.lines.slice() };
+  return Object.keys(out).length ? out : null;
 }
 
 export function cleanVib(v) {

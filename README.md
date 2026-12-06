@@ -58,6 +58,12 @@ a computer without the add-in the slide shows a still picture only.
   opens the window. Nothing is drawn while the slide shows the icon. At the icon's size there is no ⋯: the window
   has **Show on the slide** (the viewer gets its size back) and the icon (B, logo, View, xyz) and background (dark
   or white) buttons. Dragging the box larger brings ⋯ back with the same choices.
+- The **Text** icon (1.3.0) is a label of your own: ⋯ ▸ **Edit label…** (in the window, or in a large box) sets up
+  to 8 lines with simple marks for formulas (`Pd(PPh_3)_4`, `[Cu(NH_3)_4]^2+`, `^{13}C`, `*t*Bu`, `**bold**`; the
+  Formula button adds the subscripts), a symbol palette, the font, size (2–96 pt), bold / italic / underline /
+  strikethrough, alignment, spacing, margin, colour and background, with a live preview. The box is measured once
+  and kept, so the text stays inside it on another PC. ⋯ ▸ **Place as PowerPoint text** puts a real PowerPoint text
+  box like the label over it, sharp in a PDF; hide it for the talk in the Selection Pane.
 - A view changed during a slide show is not saved: the slide comes back as it was in the edit view.
 
 ## How this site is made
