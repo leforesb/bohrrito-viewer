@@ -115,6 +115,7 @@ vec3 fogCue(vec3 c, float z) {
   if (uFogMode == 2) { float a = fogXyzrAlpha(z); gFogKeep *= fogXyzrKeep(a); return fogXyzr(c, a); }
   return fogMix(c, fogLinear(z));
 }
+float fogAmount(float z) { return clamp(uFogMode == 2 ? fogXyzrAlpha(z) : fogLinear(z), 0.0, 1.0); }
 
 vec3 rgb2hls(vec3 c) {
   float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));

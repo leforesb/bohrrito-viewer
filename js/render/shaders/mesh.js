@@ -124,6 +124,11 @@ uniform float uMeshSpecular;
 uniform float uMeshShininess;
 uniform int uLit;
 uniform int uMeshId;
+uniform int uMat;              // 1: the material below (render/materials.js) replaces the plain lit surface
+uniform vec4 uMatA;            // alphaFace, alphaRim, rimPow, outline
+uniform vec4 uMatB;            // bands, specTint, wrap, glow
+uniform vec4 uMatC;            // spec, shine, spec2, specAdd
+uniform vec2 uMatD;            // diffuse, ambient multipliers
 ${RAMP_GLSL}
 #ifdef VOLUME
 ${VOLUME_GLSL}
@@ -192,21 +197,47 @@ void main() {
   base.rgb = volColor(val);
 #endif
   vec3 col = base.rgb;
-  if (uLit == 1) {
+  vec3 hl = vec3(0.0);           // highlights added over the transparency (materials with specAdd)
+  float matA = 1.0;
+  if (uMat == 1) {
+    float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
+    float rim = pow(1.0 - ndv, uMatA.z);
+    float nd = dot(N, uLightDir);
+    float d = max((nd + uMatB.z) / (1.0 + uMatB.z), 0.0);
+    if (uMatB.x > 0.5) d = min(1.0, floor(d * uMatB.x) / max(uMatB.x - 1.0, 1.0));   // cel bands
+    vec3 H = normalize(uLightDir + V);
+    vec3 sc = mix(vec3(1.0), base.rgb, uMatB.y);
+    float sp = uMatC.x * pow(max(dot(N, H), 0.0), uMatC.y);
+    vec3 L2 = normalize(vec3(-0.55, -0.45, 0.70));
+    sp += uMatC.z * uMatC.x * pow(max(dot(N, normalize(L2 + V)), 0.0), uMatC.y * 0.6);
+    col = uLit == 1 ? base.rgb * (uAmbient * uMatD.y + uDiffuse * uMatD.x * d) : base.rgb;
+    col += uMatB.w * rim * base.rgb;
+    if (uMatA.w > 0.0) col *= mix(0.12, 1.0, smoothstep(uMatA.w * 0.7, uMatA.w, ndv));
+    matA = mix(uMatA.x, uMatA.y, rim);
+    if (uLit == 1) { if (uMatC.w > 0.5) hl = sc * sp; else col += sc * sp; }
+#ifdef PEEL
+    if (uPeelIndex > 0) hl *= 0.3;   // surfaces seen through the glass: weaker reflections (no speckle of inner layers)
+#endif
+  } else if (uLit == 1) {
     float nd = max(dot(N, uLightDir), 0.0);
     vec3 H = normalize(uLightDir + V);
     float sp = pow(max(dot(N, H), 0.0), uMeshShininess);
     col = base.rgb * (uAmbient + uDiffuse * nd) + uMeshSpecular * sp;
   }
+  if (uMat == 1 && uFogToAlpha != 1) hl *= 1.0 - fogAmount(posV.z);
   col = fogCue(col, posV.z);
-  float a = clamp(base.a * uOpacity, 0.0, 1.0) * gFogKeep;
+  float a = clamp(base.a * uOpacity * matA, 0.0, 1.0) * gFogKeep;
+  hl *= gFogKeep * clamp(base.a * uOpacity, 0.0, 1.0);
+  float aHl = clamp(a + max(hl.r, max(hl.g, hl.b)) * (1.0 - a), 0.0, 1.0);
+  vec3 pc = min(col * a + hl, vec3(1.0));
+  aHl = max(aHl, max(pc.r, max(pc.g, pc.b)));
 #ifdef OIT
   float zw = fragZ;
-  float w = clamp(a * max(1e-2, 3e3 * pow(1.0 - zw, 3.0)), 1e-2, 3e3);
-  oAccum = vec4(col * a * w, a);
-  oWeight = vec4(a * w, 0.0, 0.0, a);
+  float w = clamp(aHl * max(1e-2, 3e3 * pow(1.0 - zw, 3.0)), 1e-2, 3e3);
+  oAccum = vec4(pc * w, aHl);
+  oWeight = vec4(aHl * w, 0.0, 0.0, aHl);
 #else
-  oColor = vec4(col * a, a);
+  oColor = vec4(pc, aHl);
 #endif
 #endif
 }

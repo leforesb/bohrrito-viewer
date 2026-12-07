@@ -67,6 +67,7 @@ export function applyScene(viewer, scene, deps) {
       if (m.ramp) spec.ramp = m.ramp.map((c) => Array.from(c));
       if (m.rampPos) spec.rampPos = Array.from(m.rampPos);
     }
+    if (m.material && typeof m.material === "object") spec.material = { ...m.material };
     viewer.addMesh(mid, spec);
     added.meshes.push(mid);
   });

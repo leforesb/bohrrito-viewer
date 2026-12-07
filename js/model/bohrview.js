@@ -1,5 +1,5 @@
 export const FORMAT = "bohrview";
-export const VERSION = 2;
+export const VERSION = 3;
 export const EXT = "bohrview";
 export const LIMITS = Object.freeze({
   maxFileBytes: 9_000_000,       // 12 stored pieces of 1 MB of base64 in the slide
@@ -290,12 +290,18 @@ const PATH_LOOK = obj({
   "shade?": en("flat", "lit", "gradient"), "post?": BOOL, "colorMode?": en("split", "uniform"),
   "color?": nullable(COLOR), "lighten?": num(0, 1),
 });
+const MATERIAL = obj({
+  alphaFace: num(0, 1), alphaRim: num(0, 1), rimPow: num(0.1, 64), outline: num(0, 1), bands: int(0, 64), wrap: num(0, 4),
+  specTint: num(0, 1), glow: num(0, 4), spec: num(0, 16), shine: num(1, 4096), spec2: num(0, 16), specAdd: num(0, 1),
+  diffuse: num(0, 4), ambient: num(0, 4),
+});
 const MESH = obj({
   role: en("surface", "weak", "other"),
   positions: arr("q16", { d: 3 }), "normals?": arr("oct16"), "indices?": arr("du32"), "colors?": arr("u8"),
   color: COLOR4, opacity: num(0, 1), wireframe: BOOL, doubleSided: BOOL, flipNormals: BOOL,
   lit: BOOL, specular: num(), shininess: num(),
   "scalars?": arr("q16", { d: 1, range: "scalarRange" }), "scalarRange?": nums(2), "ramp?": RAMP, "rampPos?": nums(5, 0, 1),
+  "material?": MATERIAL,
 });
 const LINE = obj({
   "positions?": arr("f32"), "atoms?": arr("u32"), "colors?": arr("u8"), color: COLOR4, width: num(0),
@@ -602,6 +608,7 @@ function checkConsistency(s, P) {
     const r = cb.rampPos;
     if (r[0] !== 0 || r[4] !== 1 || [1, 2, 3, 4].some((k) => r[k] < r[k - 1])) P.add("colorbar.rampPos", "5 increasing positions from 0 to 1 are expected");
   }
+  if (isList(s.meshes) && s.meshes.some((m) => has(m?.material)) && s.version < 3) P.add("meshes.material", "a mesh material needs format version 3");
   if (has(s.vibration)) {
     if (s.version < 2) P.add("vibration", "a vibration needs format version 2");
     want(s.vibration.d, 3 * n, "vibration.d", "3 n");
@@ -664,6 +671,7 @@ function encodeNode(spec, v, parent) {
 }
 
 export function versionOf(scene) {
+  if (Array.isArray(scene?.meshes) && scene.meshes.some((m) => has(m?.material))) return 3;
   return has(scene?.vibration) ? 2 : 1;
 }
 

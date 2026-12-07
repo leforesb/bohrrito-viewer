@@ -10,6 +10,7 @@ import { ATOM_VS, ATOM_FS } from "./shaders/atoms.js";
 import { BOND_VS, BOND_FS } from "./shaders/bonds.js";
 import { LINE_VS, LINE_FS, POINTS_VS, POINTS_FS } from "./shaders/lines.js";
 import { MESH_VS, MESH_FS, ARROW_VS, ARROW_FS, arrowTemplate } from "./shaders/mesh.js";
+import { material, materialOpaque, materialUniforms } from "./materials.js";
 import { POST_VS, OIT_COMPOSITE_FS, COPY_FS, FADE_FS, RESOLVE_FS, AO_FS, AO_BLUR_FS, DOF_FS, DOF_DOWN_FS, DOF_COMPOSITE_FS, DOF_FAST_FS, DOF_MAX_FS } from "./shaders/post.js";
 import { decodePickPixel, pickFromBlock, cpuPickAtom, cpuPickBond, atomsInRect, atomsInPolygon, VECTOR_SHIFT, VECTOR_SLOTS } from "./picking.js";
 import { planExport, exportMargin, tileBox, tileFrustum, exportHalfHeight, unpremultiplyFlip, pngWithDpi } from "./export.js";
@@ -1073,6 +1074,7 @@ export class Viewer {
     if (has("specular") || m.specular == null) m.specular = spec.specular ?? 0.35;
     if (has("shininess") || m.shininess == null) m.shininess = spec.shininess ?? 40;
     if (has("pickable") || m.pickable == null) m.pickable = spec.pickable !== false;
+    if (has("material") || m.material === undefined) m.material = material(spec.material);
     if (has("scalarRange") || !m.scalarRange) m.scalarRange = spec.scalarRange ?? null;
     if (has("volumeClip") || m.volumeClip == null) m.volumeClip = spec.volumeClip !== false;
     if (has("volumeSmooth") || m.volumeSmooth == null) m.volumeSmooth = !!spec.volumeSmooth;
@@ -1106,7 +1108,7 @@ export class Viewer {
     return false;
   }
 
-  _meshOpaque(m) { return m.opacity >= 0.999 && !m.vertexAlpha; }
+  _meshOpaque(m) { return m.opacity >= 0.999 && !m.vertexAlpha && materialOpaque(m.material); }
 
   updateMesh(id, style) {
     const m = this.meshes.get(id);
@@ -2057,6 +2059,14 @@ export class Viewer {
     if (m.spheres) gl.uniform1f(u.uSphereRadius, m.spheres.radius);
     gl.uniform1i(u.uLit, m.lit ? 1 : 0);
     gl.uniform1i(u.uMeshId, m.slot);
+    gl.uniform1i(u.uMat, m.material ? 1 : 0);
+    if (m.material) {
+      const mu = materialUniforms(m.material);
+      gl.uniform4fv(u.uMatA, mu.A);
+      gl.uniform4fv(u.uMatB, mu.B);
+      gl.uniform4fv(u.uMatC, mu.C);
+      gl.uniform2fv(u.uMatD, mu.D);
+    }
     this._meshMapUniforms(p, m);
     if (!m.gpu.hasNormals) gl.vertexAttrib3f(1, 0, 0, 1);
     if (!m.gpu.vertexColor) gl.vertexAttrib4f(2, 1, 1, 1, 1);

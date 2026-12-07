@@ -1,9 +1,9 @@
 "use strict";
 
 const BUILD = {
- "version": "1.3.0",
- "build": "342f654a358e",
- "cache": "bohrrito-viewer-342f654a358e",
+ "version": "1.4.0",
+ "build": "691c4d585cb2",
+ "cache": "bohrrito-viewer-691c4d585cb2",
  "files": [
   "README.md",
   "css/viewer.css",
@@ -51,6 +51,7 @@ const BUILD = {
   "js/render/geometry.js",
   "js/render/gl.js",
   "js/render/interaction.js",
+  "js/render/materials.js",
   "js/render/math.js",
   "js/render/overlay.js",
   "js/render/picking.js",
