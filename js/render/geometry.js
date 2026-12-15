@@ -168,7 +168,7 @@ export function bondStyleOf(style, isMain = false) {
   return { code, rank, colorMode, color: style?.bond?.uniformColor ?? null };
 }
 
-export function bondInstanceStyles({ inst, atomStyle = null, styles = null, radiusOverride = null, colorOverride = null, orderColor = null }) {
+export function bondInstanceStyles({ inst, atomStyle = null, styles = null, radiusOverride = null, colorOverride = null, orderColor = null, looks = null }) {
   const k = inst.count;
   const mixed = !!(atomStyle && styles && styles.length > 1);
   const mainHidden = styles && styles[0] && styles[0].code === BOND_CODE.HIDDEN;
@@ -183,8 +183,10 @@ export function bondInstanceStyles({ inst, atomStyle = null, styles = null, radi
       if (si >= styles.length) si = 0;
       if (sj >= styles.length) sj = 0;
       const a = styles[si], c = styles[sj];
-      const st = a.rank < c.rank || (a.rank === c.rank && si <= sj) ? a : c;
+      const sk = a.rank < c.rank || (a.rank === c.rank && si <= sj) ? si : sj;
+      const st = styles[sk];
       code = st.code;
+      if (looks && sk < looks.length) style[4 * w + 2] = looks[sk];
       if (st.colorMode === "split") style[4 * w + 1] = 1;
       else if (st.colorMode === "uniform" && st.color) {
         color[4 * w] = st.color[0]; color[4 * w + 1] = st.color[1]; color[4 * w + 2] = st.color[2]; color[4 * w + 3] = 255;

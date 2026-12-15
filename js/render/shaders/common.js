@@ -163,6 +163,36 @@ vec3 xyzrLighten(vec3 c, float st, vec3 sh) {
 }
 `;
 
+export const LOOKS = /* glsl */ `
+uniform int uLooks;
+uniform vec4 uLookLight[4];       // ambient, diffuse, specular, shininess
+uniform vec4 uLookDir[4];         // light direction (view space, unit), shading (0 lit, 1 xyzrender, 2 flat, 3 toon)
+uniform vec4 uLookLine[4];        // outline px, outline Å, bond shade, bond gloss
+uniform vec4 uLookLineColor[4];   // outline colour
+uniform vec4 uLookGrid[4];        // grid lines, width px, frame (0 molecule, 1 view), -
+uniform vec4 uLookGridColor[4];
+uniform vec4 uLookGridTilt[4];    // x, y turns (radians)
+int gLook = 0;
+bool lookOwn() { return uLooks == 1 && gLook > 0; }
+int atomLook(int i) { return int((atomFlags(i) >> 5u) & 3u); }
+vec3 shadeLook(vec3 base, vec3 N, vec3 V) {
+  if (!lookOwn()) return shadeLit(base, N, V);
+  vec4 L = uLookLight[gLook], D = uLookDir[gLook];
+  int sh = int(D.w + 0.5);
+  if (sh == 2) return base;
+  float nd = max(dot(N, D.xyz), 0.0);
+  float sp = pow(max(dot(N, normalize(D.xyz + V)), 0.0), L.w);
+  if (sh == 3) {
+    nd = nd > 0.55 ? 1.0 : (nd > 0.2 ? 0.62 : 0.3);
+    sp = sp > 0.5 ? 1.0 : 0.0;
+  }
+  return base * (L.x + L.y * nd) + L.z * sp;
+}
+vec4 lookLight() { return lookOwn() ? uLookLight[gLook] : vec4(uAmbient, uDiffuse, uSpecular, uShininess); }
+vec3 lookDir() { return lookOwn() ? uLookDir[gLook].xyz : uLightDir; }
+int lookShading() { return lookOwn() ? int(uLookDir[gLook].w + 0.5) : uShading; }
+`;
+
 export const PICK_OUT = /* glsl */ `
 vec4 packPick(int kind, int index) {
   int v = index + 1;

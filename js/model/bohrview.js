@@ -1,5 +1,5 @@
 export const FORMAT = "bohrview";
-export const VERSION = 3;
+export const VERSION = 4;
 export const EXT = "bohrview";
 export const LIMITS = Object.freeze({
   maxFileBytes: 9_000_000,       // 12 stored pieces of 1 MB of base64 in the slide
@@ -311,6 +311,12 @@ const VECTOR = obj({
   "origins?": arr("f32"), "atoms?": arr("u32"), vectors: arr("f32"), "colors?": arr("u8"), color: COLOR4,
   radius: num(0), headScale: num(0), scale: num(), minLength: num(0), anchor: en("start", "center"),
 });
+const TEXT = obj({
+  "positions?": arr("f32"), "atoms?": arr("u32"), texts: list(LABEL, 4096, 1), "colors?": list(COLOR, 4096),
+  color: COLOR, size: num(4, 96), bold: BOOL, dx: num(-500, 500), dy: num(-500, 500), halo: nullable(COLOR), stack: BOOL,
+  "align?": en("left", "center"),
+});
+const CLIP = obj({ normal: nums(3, -1e6, 1e6), offset: num(-1e6, 1e6), vdw: BOOL, meshes: list(int(0, 1e6), 4096) });
 const TOPOLOGY = obj({
   look: obj({
     tone: en("light", "dark"), labels: en("none", "numbers", "kind"), showAtoms: BOOL,
@@ -356,6 +362,8 @@ const SCENE = obj({
     index: int(1, 1_000_000), freq: num(-1e6, 1e6), "irrep?": str(IRREP_RE, 12), "ir?": num(0), d: arr("f32"),
     amplitude: num(0.01, 2), period: num(200, 20000),
   }),
+  "texts?": list(TEXT, 256),
+  "clip?": list(CLIP, 6),
 });
 
 const MEM = { u8: Uint8Array, u32: Uint32Array, i32: Int32Array, f32: Float32Array, idx: Uint32Array, q16: Float32Array, oct16: Float32Array, du32: Uint32Array };
@@ -609,6 +617,27 @@ function checkConsistency(s, P) {
     if (r[0] !== 0 || r[4] !== 1 || [1, 2, 3, 4].some((k) => r[k] < r[k - 1])) P.add("colorbar.rampPos", "5 increasing positions from 0 to 1 are expected");
   }
   if (isList(s.meshes) && s.meshes.some((m) => has(m?.material)) && s.version < 3) P.add("meshes.material", "a mesh material needs format version 3");
+  if (has(s.texts)) {
+    if (s.texts.length && s.version < 4) P.add("texts", "texts need format version 4");
+    s.texts.forEach((t, i) => {
+      const p = `texts[${i}]`;
+      if (has(t.positions) === has(t.atoms)) { P.add(p, "either positions or atoms is expected"); return; }
+      const k = t.texts.length;
+      want(t.positions, 3 * k, `${p}.positions`, "3 per text");
+      want(t.atoms, k, `${p}.atoms`, "one per text");
+      checkIndices(t.atoms, n, `${p}.atoms`, P, "an atom of the structure");
+      want(t.colors, k, `${p}.colors`, "one per text");
+    });
+  }
+  if (has(s.clip)) {
+    if (s.clip.length && s.version < 4) P.add("clip", "clip planes need format version 4");
+    const nm = isList(s.meshes) ? s.meshes.length : 0;
+    s.clip.forEach((q, i) => {
+      const p = `clip[${i}]`;
+      if (!(Math.hypot(q.normal[0], q.normal[1], q.normal[2]) > 1e-9)) P.add(`${p}.normal`, "a normal that is not zero is expected");
+      if (q.meshes.some((j) => j >= nm)) P.add(`${p}.meshes`, "an index of a mesh of the scene is expected");
+    });
+  }
   if (has(s.vibration)) {
     if (s.version < 2) P.add("vibration", "a vibration needs format version 2");
     want(s.vibration.d, 3 * n, "vibration.d", "3 n");
@@ -671,6 +700,7 @@ function encodeNode(spec, v, parent) {
 }
 
 export function versionOf(scene) {
+  if ((Array.isArray(scene?.texts) && scene.texts.length) || (Array.isArray(scene?.clip) && scene.clip.length)) return 4;
   if (Array.isArray(scene?.meshes) && scene.meshes.some((m) => has(m?.material))) return 3;
   return has(scene?.vibration) ? 2 : 1;
 }
@@ -795,7 +825,7 @@ export async function unpackScene(input) {
 
 export function sceneStats(scene) {
   const st = scene?.structure ?? {};
-  const out = { atoms: st.n | 0, bonds: len(st.bonds) > 0 ? len(st.bonds) >> 1 : 0, hidden: 0, meshes: 0, vertices: 0, triangles: 0, lines: 0, vectors: 0, cps: 0, paths: 0, pathPoints: 0, sheets: 0, vibration: has(scene?.vibration) ? 1 : 0 };
+  const out = { atoms: st.n | 0, bonds: len(st.bonds) > 0 ? len(st.bonds) >> 1 : 0, hidden: 0, meshes: 0, vertices: 0, triangles: 0, lines: 0, vectors: 0, texts: 0, cps: 0, paths: 0, pathPoints: 0, sheets: 0, vibration: has(scene?.vibration) ? 1 : 0 };
   const hid = scene?.display?.hidden;
   if (isList(hid)) for (let i = 0; i < hid.length; i++) if (hid[i]) out.hidden++;
   for (const m of scene?.meshes ?? []) {
@@ -805,6 +835,7 @@ export function sceneStats(scene) {
   }
   for (const l of scene?.lines ?? []) out.lines += has(l?.positions) ? Math.floor(len(l.positions) / 6) : Math.max(0, len(l?.atoms) >> 1);
   for (const v of scene?.vectors ?? []) out.vectors += Math.max(0, Math.floor(len(v?.vectors) / 3));
+  for (const x of scene?.texts ?? []) out.texts += Array.isArray(x?.texts) ? x.texts.length : 0;
   const t = scene?.topology;
   if (t) {
     out.cps = Math.max(0, len(t.cps?.index));

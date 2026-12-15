@@ -56,6 +56,19 @@ vec3 volColor(float val) {
 }
 `;
 
+export const MAX_CLIP = 6;
+export const CLIP_GLSL = /* glsl */ `
+uniform vec4 uClip[${MAX_CLIP}];       // view-space planes of this draw: kept where dot(vec4(p, 1), plane) >= 0
+uniform int uClipN;            // number of planes in use (0: no clipping)
+bool clipOut(vec3 p) {
+  for (int k = 0; k < ${MAX_CLIP}; k++) {
+    if (k >= uClipN) break;
+    if (dot(vec4(p, 1.0), uClip[k]) < 0.0) return true;
+  }
+  return false;
+}
+`;
+
 export const MESH_VS = /* glsl */ `#version 300 es
 ${PRELUDE}
 #ifdef SPHERES
@@ -130,6 +143,7 @@ uniform vec4 uMatB;            // bands, specTint, wrap, glow
 uniform vec4 uMatC;            // spec, shine, spec2, specAdd
 uniform vec2 uMatD;            // diffuse, ambient multipliers
 ${RAMP_GLSL}
+${CLIP_GLSL}
 #ifdef VOLUME
 ${VOLUME_GLSL}
 in vec3 vTex;
@@ -138,6 +152,13 @@ in vec3 vTex;
 uniform sampler2D uOpaqueDepth;
 uniform sampler2D uPrevDepth;
 uniform int uPeelIndex;
+#endif
+#ifdef LAYER_HL
+uniform sampler2D uSurfFront;
+#endif
+#ifdef HOLDOUT_APPEAR
+uniform sampler2D uAppear;
+uniform vec4 uApXf;
 #endif
 #ifdef SPHERES
 flat in vec4 vSph;
@@ -156,6 +177,11 @@ out vec4 oColor;
 void main() {
   vec3 posV = vPosV;
   float fragZ = gl_FragCoord.z;
+#ifdef SPHERES
+  if (clipOut(vSph.xyz)) discard;      // clip planes: a dot goes whole, by its centre
+#else
+  if (clipOut(vPosV)) discard;         // clip planes: the cut side of the surface
+#endif
 #ifdef SPHERES
   vec3 ro, rd;
   viewRay(vPosV, ro, rd);
@@ -199,7 +225,11 @@ void main() {
   vec3 col = base.rgb;
   vec3 hl = vec3(0.0);           // highlights added over the transparency (materials with specAdd)
   float matA = 1.0;
+#ifdef HOLDOUT_COLOR
+  if (false) {                   // a holdout mesh: no material, the plain branch below without its highlight
+#else
   if (uMat == 1) {
+#endif
     float ndv = clamp(abs(dot(N, V)), 0.0, 1.0);
     float rim = pow(1.0 - ndv, uMatA.z);
     float nd = dot(N, uLightDir);
@@ -216,16 +246,26 @@ void main() {
     matA = mix(uMatA.x, uMatA.y, rim);
     if (uLit == 1) { if (uMatC.w > 0.5) hl = sc * sp; else col += sc * sp; }
 #ifdef PEEL
+#ifdef LAYER_HL
+    if (fragZ > texelFetch(uSurfFront, fc, 0).r + 3e-7) hl *= 0.3;   // behind the surfaces' own front (image layer)
+#else
     if (uPeelIndex > 0) hl *= 0.3;   // surfaces seen through the glass: weaker reflections (no speckle of inner layers)
+#endif
 #endif
   } else if (uLit == 1) {
     float nd = max(dot(N, uLightDir), 0.0);
     vec3 H = normalize(uLightDir + V);
     float sp = pow(max(dot(N, H), 0.0), uMeshShininess);
+#ifdef HOLDOUT_COLOR
+    sp = 0.0;
+#endif
     col = base.rgb * (uAmbient + uDiffuse * nd) + uMeshSpecular * sp;
   }
   if (uMat == 1 && uFogToAlpha != 1) hl *= 1.0 - fogAmount(posV.z);
   col = fogCue(col, posV.z);
+#ifdef HOLDOUT_APPEAR
+  { vec4 ap = texture(uAppear, gl_FragCoord.xy * uApXf.xy + uApXf.zw); if (ap.a > 0.02) col = ap.rgb; }
+#endif
   float a = clamp(base.a * uOpacity * matA, 0.0, 1.0) * gFogKeep;
   hl *= gFogKeep * clamp(base.a * uOpacity, 0.0, 1.0);
   float aHl = clamp(a + max(hl.r, max(hl.g, hl.b)) * (1.0 - a), 0.0, 1.0);

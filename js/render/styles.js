@@ -448,6 +448,30 @@ export function gridTiltAngles(style) {
   return [corner.endsWith("left") ? -t : t, corner.startsWith("top") ? t : -t];
 }
 
+export function partLook(style) {
+  const s = style || DEFAULT_STYLE, a = s.atom || {}, b = s.bond || {}, o = s.outline || {};
+  const L = s.lightDirection || DEFAULT_STYLE.lightDirection;
+  const n = Math.hypot(L[0], L[1], L[2]) || 1;
+  const on = !!o.enabled && +o.width > 0;
+  const grid = Math.max(0, +a.grid || 0);
+  return {
+    light: [+s.ambient, +s.diffuse, +s.specular, +s.shininess],
+    dir: [L[0] / n, L[1] / n, L[2] / n],
+    shading: ENUMS.shading.indexOf(s.shading),
+    outline: { px: on && o.units === "px" ? +o.width : 0, A: on && o.units === "A" ? +o.width : 0, color: on ? o.color : null },
+    grid: grid > 0
+      ? { n: grid, px: +a.gridWidth > 0 ? +a.gridWidth : 1, color: a.gridColor || "#1a1a1a", frame: a.gridFrame === "view" ? 1 : 0,
+          tilt: gridTiltAngles(s) }
+      : null,
+    bond: {
+      shade: Number.isFinite(b.shade) ? b.shade : 1, gloss: Number.isFinite(b.gloss) ? b.gloss : 1,
+      sel: [1, b.multipleScale, b.hbondScale, b.partialScale, b.aromaticScale ?? 1,
+        b.aromaticDashScale > 0 ? b.aromaticDashScale : b.multipleScale],
+      gap: b.gap, dash: b.dash, dashMode: b.dashMode, dashCount: b.dashCount,
+    },
+  };
+}
+
 export function normalizeStyle(style) {
   const s = deepMerge(deepCopy(DEFAULT_STYLE), isObj(style) ? style : {});
   for (const [path, allowed] of Object.entries(ENUMS)) {

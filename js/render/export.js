@@ -125,3 +125,71 @@ export function pngWithDpi(bytes, dpi) {
   for (const a of parts) { out.set(a, o); o += a.length; }
   return out;
 }
+
+function pngChunk(type, data) {
+  const out = new Uint8Array(12 + data.length);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, data.length);
+  for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  dv.setUint32(8 + data.length, crc32(out, 4, 8 + data.length));
+  return out;
+}
+
+export async function encodePng(rgba, w, h, dpi = null) {
+  if (!(w > 0 && h > 0) || rgba.length < w * h * 4) throw new Error("encodePng: bad image size");
+  if (typeof CompressionStream === "undefined") throw new Error("encodePng: CompressionStream is not available");
+  const ihdr = new Uint8Array(13);
+  const dv = new DataView(ihdr.buffer);
+  dv.setUint32(0, w);
+  dv.setUint32(4, h);
+  ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;   // 8 bit, RGBA, deflate, no filter set, no interlace
+  const cs = new CompressionStream("deflate");                           // zlib format, as PNG wants
+  const writer = cs.writable.getWriter();
+  const chunks = [];
+  const reading = (async () => {
+    const reader = cs.readable.getReader();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+    }
+  })();
+  const row = 4 * w;
+  const rowsPer = Math.max(1, Math.floor((4 << 20) / (row + 1)));        // ~4 MB of filtered rows per write
+  for (let y0 = 0; y0 < h; y0 += rowsPer) {
+    const n = Math.min(rowsPer, h - y0);
+    const buf = new Uint8Array(n * (row + 1));
+    for (let j = 0; j < n; j++) {
+      const y = y0 + j, o = j * (row + 1), s = y * row;
+      buf[o] = 2;                                                         // filter Up
+      if (y === 0) buf.set(rgba.subarray(s, s + row), o + 1);
+      else {
+        const p = s - row;
+        for (let x = 0; x < row; x++) buf[o + 1 + x] = (rgba[s + x] - rgba[p + x]) & 255;
+      }
+    }
+    await writer.write(buf);
+  }
+  await writer.close();
+  await reading;
+  let zlen = 0;
+  for (const c of chunks) zlen += c.length;
+  const z = new Uint8Array(zlen);
+  let o = 0;
+  for (const c of chunks) { z.set(c, o); o += c.length; }
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk("IHDR", ihdr)];
+  if (dpi > 0) {
+    const ph = new Uint8Array(9);
+    const pv = new DataView(ph.buffer);
+    const ppm = Math.round(dpi / 0.0254);
+    pv.setUint32(0, ppm); pv.setUint32(4, ppm); ph[8] = 1;
+    parts.push(pngChunk("pHYs", ph));
+  }
+  parts.push(pngChunk("IDAT", z), pngChunk("IEND", new Uint8Array(0)));
+  const total = parts.reduce((s, a) => s + a.length, 0);
+  const out = new Uint8Array(total);
+  o = 0;
+  for (const a of parts) { out.set(a, o); o += a.length; }
+  return out;
+}

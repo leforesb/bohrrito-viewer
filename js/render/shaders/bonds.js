@@ -1,4 +1,4 @@
-import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT } from "./common.js";
+import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT, LOOKS } from "./common.js";
 import { DASH_GLSL } from "./dash.js";
 
 const BOND_UNIFORMS = /* glsl */ `
@@ -28,11 +28,14 @@ uniform int uEllip;             // 1: per-atom ellipsoids in uEll (atoms.js)
 uniform sampler2D uEll;
 uniform float uBondShade;       // style bond.shade (R37): 1 = the atoms' material; lit → factor on the diffuse light of
 uniform float uBondGloss;       // style bond.gloss (R42): lit shading, factor on the bonds' specular highlight (1 = the
+uniform vec4 uLookBond[8];      // look slot k (mixed schemes, LOOKS): [2k] radius factors full, multiple, hbond, partial;
+uniform vec4 uLookDash[16];     // look slot k: [4k + kind] as uDash
 `;
 
 export const BOND_VS = /* glsl */ `#version 300 es
 ${PRELUDE}
 ${SHADING}
+${LOOKS}
 ${BOND_UNIFORMS}
 ${DASH_GLSL}
 layout(location = 0) in vec2 aCorner;
@@ -117,7 +120,8 @@ void main() {
   int kind = int(aParams.z);
   int order = int(aParams.w);
   float r0 = rov > 0.0 ? rov : uBondRadius;
-  float r = r0 * uRadiusSel[rsel];
+  gLook = int(aStyle.z + 0.5);   // the look slot of the bond's scheme (mixed schemes; 0 = the main one)
+  float r = r0 * (lookOwn() ? uLookBond[2 * gLook + rsel / 4][rsel % 4] : uRadiusSel[rsel]);
   float baseW = 2.0 * r0;
 
   vec3 A = Av, B = Bv;
@@ -151,8 +155,9 @@ void main() {
       }
       dir = normalize(dir);
     }
-    A += dir * offs * uGap;
-    B += dir * offs * uGap;
+    float gap = lookOwn() ? uLookBond[2 * gLook + 1].z : uGap;
+    A += dir * offs * gap;
+    B += dir * offs * gap;
   }
 
   vec4 ci = atomColor(i), cj = stub ? atomColor(i) : atomColor(j);
@@ -164,11 +169,11 @@ void main() {
   ci.a = alpha; cj.a = alpha;
   if (uFlat == 1) { ci.rgb *= uBondShade; cj.rgb *= uBondShade; }
   float split =uSplitRadius == 1 ? Pi.w / max(Pi.w + Pj.w, 1e-6) : 0.5;
-  vDK = vec4(0.0, 0.0, float(kind), float(aEnds.w));
+  vDK = vec4(float(gLook), 0.0, float(kind), float(aEnds.w));
   {
     float Lt = length(B - A), Rj = Pj.w;
     if (stub) { Lt = 2.0 * L3 - uTrim * (Pi.w + stubR); Rj = stubR; }
-    vDP = dashPattern(uDash[clamp(kind, 0, 3)], baseW, Lt, (1.0 - uTrim) * Pi.w, Lt - (1.0 - uTrim) * Rj,
+    vDP = dashPattern(lookOwn() ? uLookDash[4 * gLook + clamp(kind, 0, 3)] : uDash[clamp(kind, 0, 3)], baseW, Lt, (1.0 - uTrim) * Pi.w, Lt - (1.0 - uTrim) * Rj,
                       uFlat == 1 ? 2.0 * r : 0.0);   // flat: round caps of the line's half width r
   }
   vExtra = vec4(0.0);
@@ -245,6 +250,7 @@ export const BOND_FS = /* glsl */ `#version 300 es
 ${PRELUDE}
 ${FRAG_CAMERA}
 ${SHADING}
+${LOOKS}
 ${PICK_OUT}
 ${BOND_UNIFORMS}
 in vec3 vRay;
@@ -264,6 +270,7 @@ out vec4 oColor;
 
 void main() {
   int kind = int(vDK.z + 0.5);
+  gLook = int(vDK.x + 0.5);
   float split = vBS.w;
   float alpha = uPass == 1 ? vColI.a : 1.0;
   if (uFlat == 1) {
@@ -379,18 +386,23 @@ void main() {
   vec3 base = s < split * L ? vColI.rgb : vColJ.rgb;
   vec3 N = cap ? (dot(rd, u) > 0.0 ? -u : u) : normalize(P - A - s * u);   // an end disc faces back along the ray
   vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-P);
-  vec3 col = shadeLit(base, N, V);
-  if (uBondShade != 1.0) {
-    if (uShading == 0) col -= (1.0 - uBondShade) * uDiffuse * max(dot(N, uLightDir), 0.0) * base;
-    else col *= uBondShade;
+  vec3 col = shadeLook(base, N, V);
+  vec4 Lk = lookLight();
+  vec3 Ld = lookDir();
+  int shd = lookShading();
+  float bShade = lookOwn() ? uLookLine[gLook].z : uBondShade, bGloss = lookOwn() ? uLookLine[gLook].w : uBondGloss;
+  if (bShade != 1.0) {
+    if (shd == 0) col -= (1.0 - bShade) * Lk.y * max(dot(N, Ld), 0.0) * base;
+    else col *= bShade;
   }
-  if (uBondGloss != 1.0 && uShading == 0) {
-    vec3 Hb = normalize(uLightDir + V);
-    col = max(col - (1.0 - uBondGloss) * uSpecular * pow(max(dot(N, Hb), 0.0), uShininess), vec3(0.0));
+  if (bGloss != 1.0 && shd == 0) {
+    vec3 Hb = normalize(Ld + V);
+    col = max(col - (1.0 - bGloss) * Lk.z * pow(max(dot(N, Hb), 0.0), Lk.w), vec3(0.0));
   }
-  float ow = uOutlineWorld > 0.0 ? uOutlineWorld : uOutlinePx * pixelWorld(P.z);
+  float oW = lookOwn() ? uLookLine[gLook].y : uOutlineWorld, oPx = lookOwn() ? uLookLine[gLook].x : uOutlinePx;
+  float ow = oW > 0.0 ? oW : oPx * pixelWorld(P.z);
   float rho = sqrt(max(dot(op, op) - b * b / a, 0.0));
-  if (ow > 0.0 && rho > r - ow) col = uOutlineColor;
+  if (ow > 0.0 && rho > r - ow) col = lookOwn() ? uLookLineColor[gLook].rgb : uOutlineColor;
   col = fogMix(col, fogLinear(P.z));
   alpha *= gFogKeep;
   oColor = vec4(col * alpha, alpha);

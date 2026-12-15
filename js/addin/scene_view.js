@@ -12,7 +12,7 @@ export function applyScene(viewer, scene, deps) {
   const { id = "scene", planOf, sceneMeshes, exportHalfHeight, vibration: vibOpts = null } = deps || {};
   const st = scene.structure, d = scene.display || {};
   const n = st.n;
-  const added = { meshes: [], lines: [], vectors: [] };
+  const added = { meshes: [], lines: [], vectors: [], texts: [] };
 
   viewer.setStyle(d.style || {});
   const structure = {
@@ -89,6 +89,28 @@ export function applyScene(viewer, scene, deps) {
     viewer.addVectors(vid, spec);
     added.vectors.push(vid);
   });
+  if (typeof viewer.addTexts === "function") {
+    (scene.texts || []).forEach((t, i) => {
+      const tid = `t${i}`;
+      const spec = {
+        texts: Array.from(t.texts || []), color: t.color, colors: Array.isArray(t.colors) ? t.colors.slice() : null, size: t.size,
+        bold: t.bold !== false, dx: t.dx, dy: t.dy, halo: t.halo ?? null, stack: t.stack !== false,
+        align: t.align === "center" ? "center" : "left",
+      };
+      if (t.atoms) spec.atoms = t.atoms; else spec.positions = t.positions;
+      viewer.addTexts(tid, spec);
+      added.texts.push(tid);
+    });
+  }
+
+  if (typeof viewer.setClipPlanes === "function") {
+    const clip = Array.isArray(scene.clip) ? scene.clip : [];
+    viewer.setClipPlanes(clip.length ? clip.map((q, i) => {
+      const ids = new Set(Array.from(q.meshes || [], (j) => `m${j}`));
+      if (q.vdw) ids.add("vdw");
+      return { id: i + 1, normal: Array.from(q.normal), offset: q.offset, targets: (id) => ids.has(String(id)) };
+    }) : null);
+  }
 
   let plan = { cps: [], paths: [] }, look = null;
   if (scene.topology && planOf && sceneMeshes) {
@@ -160,7 +182,9 @@ export function applyScene(viewer, scene, deps) {
     for (const mid of added.meshes.splice(0)) { try { viewer.removeMesh(mid); } catch (_) { /* gone */ } }
     for (const lid of added.lines.splice(0)) { try { viewer.removeLines(lid); } catch (_) { /* gone */ } }
     for (const vid of added.vectors.splice(0)) { try { viewer.removeVectors(vid); } catch (_) { /* gone */ } }
+    for (const tid of added.texts.splice(0)) { try { viewer.removeTexts(tid); } catch (_) { /* gone */ } }
     viewer.setVibration(null);
+    if (typeof viewer.setClipPlanes === "function") viewer.setClipPlanes(null);
     viewer.setVdwSpheres(null);
     viewer.setPeriodicBonds("hide");
     viewer.setStructure(null);

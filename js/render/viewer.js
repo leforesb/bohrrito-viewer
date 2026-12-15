@@ -3,13 +3,13 @@ import { boundsOf, dequantizePositions, mat4Invert, toHalf } from "./math.js";
 import { volumeTexTransform, normalizeVolume } from "./geometry.js";
 import { loadElements, vdwRadius } from "../model/elements.js";
 import { usableCell } from "../model/cell.js";
-import { DEFAULT_STYLE, normalizeStyle, elementColor, atomRadius, parseColor, toHex, labFromRgb255, bondColorForOrder, XYZR_VDW, gridTiltAngles } from "./styles.js";
+import { DEFAULT_STYLE, normalizeStyle, elementColor, atomRadius, parseColor, toHex, labFromRgb255, bondColorForOrder, XYZR_VDW, gridTiltAngles, partLook } from "./styles.js";
 import { buildBondInstances, bondDegrees, medianOf, bondStyleOf, bondInstanceStyles, meshEdges } from "./geometry.js";
 import { createContext, probeCaps, ProgramCache, createTexture, updateTexture, createBuffer, Target, TEX_WIDTH } from "./gl.js";
 import { ATOM_VS, ATOM_FS } from "./shaders/atoms.js";
 import { BOND_VS, BOND_FS } from "./shaders/bonds.js";
 import { LINE_VS, LINE_FS, POINTS_VS, POINTS_FS } from "./shaders/lines.js";
-import { MESH_VS, MESH_FS, ARROW_VS, ARROW_FS, arrowTemplate } from "./shaders/mesh.js";
+import { MESH_VS, MESH_FS, ARROW_VS, ARROW_FS, arrowTemplate, MAX_CLIP } from "./shaders/mesh.js";
 import { material, materialOpaque, materialUniforms } from "./materials.js";
 import { POST_VS, OIT_COMPOSITE_FS, COPY_FS, FADE_FS, RESOLVE_FS, AO_FS, AO_BLUR_FS, DOF_FS, DOF_DOWN_FS, DOF_COMPOSITE_FS, DOF_FAST_FS, DOF_MAX_FS } from "./shaders/post.js";
 import { decodePickPixel, pickFromBlock, cpuPickAtom, cpuPickBond, atomsInRect, atomsInPolygon, VECTOR_SHIFT, VECTOR_SLOTS } from "./picking.js";
@@ -31,6 +31,8 @@ const DOF_FAST_WIN = 5;            // … the search's windows (DOF_MAX_FS, shad
 const DOF_FAST_BASE = 0.5;
 const MAX_CANVAS_SIDE = 32767;      // Chromium 2-D canvas limits (export assembly + PNG encoding)
 const MAX_CANVAS_AREA = 268435456;
+export const MAX_CLIP_PLANES = MAX_CLIP;  // clip planes at once (setClipPlanes)
+const NO_PLANES = Object.freeze([]);
 const DEFAULT_RAMP = ["#b40426", "#e8836b", "#f2f2f2", "#7c9fed", "#3b4cc0"]; // red (low) → white → blue (high)
 
 function yieldToEventLoop() {
@@ -126,11 +128,14 @@ export class Viewer {
     this._nTransparent = 0;
     this._vib = null;
     this._vdw = null;                // van der Waals spheres overlay (setVdwSpheres)
+    this._clip = [];                 // clip planes (setClipPlanes)
+    this._clipBuf = new Float32Array(4 * MAX_CLIP);
     this._ell = null;                // thermal ellipsoids (_computeEllipsoids, R36)
     this.ellipsoidInfo = { count: 0, npd: [], hasData: false };
     this.meshes = new Map();
     this.vectors = new Map();
     this.lines = new Map();
+    this.texts = new Map();          // addTexts: 3-D anchored text labels (drawn on the overlay)
     this._slots = { mesh: new Map(), vector: new Map() }; // id → pick slot (freed on remove, reused)
     this._ev = new Map();
     this._frameCbs = new Set();
@@ -155,6 +160,7 @@ export class Viewer {
     this._placement = null;          // setPlacement: displayed positions computed from the camera (gallery board)
 
     this.overlay = new Overlay(this, canvas);
+    this.overlay.add((ctx, frame) => this._drawTexts(ctx, frame), { order: 62, id: "viewer-texts" });
     this.interaction = new Interaction(this, canvas);
     if (mouseMap) this.interaction.setMouseMap(mouseMap);
 
@@ -513,6 +519,107 @@ export class Viewer {
     this.requestRender();
   }
 
+  setClipPlanes(list) {
+    const out = [];
+    for (const q of Array.isArray(list) ? list : []) {
+      if (out.length >= MAX_CLIP) break;
+      const n = Array.isArray(q?.normal) || ArrayBuffer.isView(q?.normal) ? [+q.normal[0], +q.normal[1], +q.normal[2]] : null;
+      const L = n ? Math.hypot(n[0], n[1], n[2]) : 0;
+      const d = Number(q?.offset ?? 0);
+      if (!(L > 1e-12) || !Number.isFinite(L) || !Number.isFinite(d)) continue;
+      out.push({ id: q.id ?? out.length + 1, normal: [n[0] / L, n[1] / L, n[2] / L], offset: d / L, enabled: q.enabled !== false,
+        targets: typeof q.targets === "function" ? q.targets : null });
+    }
+    this._clip = out;
+    this._emit("clip-changed", { count: out.length });
+    this.requestRender();
+  }
+
+  get clipPlanes() { return this._clip.map((q) => ({ ...q, normal: q.normal.slice() })); }
+
+  get vdwShown() { return !!this._vdw; }
+
+  vdwRadii() {
+    const w = this._vdw;
+    if (!w || !this._n) return null;
+    const Z = this.structure?.Z, out = new Float32Array(this._n), xyzr = w.table === "xyzrender";
+    for (let i = 0; i < this._n; i++) {
+      const z = Z ? Z[i] : 6;
+      out[i] = (xyzr ? XYZR_VDW[z] ?? 1.5 : vdwRadius(z)) * w.scale;
+    }
+    return out;
+  }
+
+  clipPlanesFor(id) {
+    if (!this._clip?.length) return NO_PLANES;
+    const out = [];
+    for (const q of this._clip) {
+      if (!q.enabled) continue;
+      let on = true;
+      if (q.targets) { try { on = !!q.targets(id); } catch (_) { on = false; } }
+      if (on) out.push(q);
+    }
+    return out;
+  }
+
+  isClipped(id) { return this.clipPlanesFor(id).length > 0; }
+
+  static clipViewPlane(normal, offset, view, out = new Float32Array(4), o = 0) {
+    const M = view, n = normal;
+    const a = M[0] * n[0] + M[4] * n[1] + M[8] * n[2];
+    const b = M[1] * n[0] + M[5] * n[1] + M[9] * n[2];
+    const c = M[2] * n[0] + M[6] * n[1] + M[10] * n[2];
+    out[o] = a; out[o + 1] = b; out[o + 2] = c;
+    out[o + 3] = -(a * M[12] + b * M[13] + c * M[14]) - offset;
+    return out;
+  }
+
+  static clipSegments(seg, cols, scal, planes, count = seg.length / 6) {
+    const S = new Float32Array(6 * Math.max(1, count)), C = cols ? new Float32Array(8 * Math.max(1, count)) : null;
+    const V = scal ? new Float32Array(2 * Math.max(1, count)) : null;
+    let k = 0;
+    const a = new Float64Array(3), b = new Float64Array(3), ca = new Float64Array(4), cb = new Float64Array(4);
+    edges: for (let q = 0; q < count; q++) {
+      for (let i = 0; i < 3; i++) { a[i] = seg[6 * q + i]; b[i] = seg[6 * q + 3 + i]; }
+      if (C) for (let i = 0; i < 4; i++) { ca[i] = cols[8 * q + i]; cb[i] = cols[8 * q + 4 + i]; }
+      let va = V ? scal[2 * q] : 0, vb = V ? scal[2 * q + 1] : 0;
+      for (const pl of planes) {
+        const n = pl.normal;
+        const da = n[0] * a[0] + n[1] * a[1] + n[2] * a[2] - pl.offset;
+        const db = n[0] * b[0] + n[1] * b[1] + n[2] * b[2] - pl.offset;
+        if (da < 0 && db < 0) continue edges;
+        if (da >= 0 && db >= 0) continue;
+        const t = da / (da - db);              // the crossing, from a toward b
+        if (da < 0) {                          // a is cut: move it to the plane
+          for (let i = 0; i < 3; i++) a[i] += t * (b[i] - a[i]);
+          if (C) for (let i = 0; i < 4; i++) ca[i] += t * (cb[i] - ca[i]);
+          va += t * (vb - va);
+        } else {                               // b is cut
+          for (let i = 0; i < 3; i++) b[i] = a[i] + t * (b[i] - a[i]);
+          if (C) for (let i = 0; i < 4; i++) cb[i] = ca[i] + t * (cb[i] - ca[i]);
+          vb = va + t * (vb - va);
+        }
+      }
+      for (let i = 0; i < 3; i++) { S[6 * k + i] = a[i]; S[6 * k + 3 + i] = b[i]; }
+      if (C) for (let i = 0; i < 4; i++) { C[8 * k + i] = ca[i]; C[8 * k + 4 + i] = cb[i]; }
+      if (V) { V[2 * k] = va; V[2 * k + 1] = vb; }
+      k++;
+    }
+    return { seg: S, cols: C, scal: V, count: k };
+  }
+
+  _clipUniforms(p, id, fp) {
+    const gl = this.gl, u = p.uniforms;
+    if (u.uClipN == null) return;
+    const list = this._clip?.length ? this.clipPlanesFor(id) : NO_PLANES;
+    gl.uniform1i(u.uClipN, list.length);
+    if (!list.length) return;
+    const a = (this._clipBuf ||= new Float32Array(4 * MAX_CLIP));
+    a.fill(0);
+    list.forEach((q, i) => Viewer.clipViewPlane(q.normal, q.offset, fp.view, a, 4 * i));
+    gl.uniform4fv(u.uClip, a);
+  }
+
   setVibration(v) {
     const src = flat(v?.mode);
     if (!v || !src || src.length < 3 * this._n || !this._n) {
@@ -596,6 +703,7 @@ export class Viewer {
   }
 
   _computeAtomAttributes() {
+    this._computeLooks();
     this._computeColors();
     this._computeRadii();
   }
@@ -608,6 +716,53 @@ export class Viewer {
   }
 
   _styleAt(k) { return k ? this._mixedStyles[k] : this.style; }
+
+  _computeLooks() {
+    const styles = this._mixedStyles && this._atomStyle ? this._mixedStyles : null;
+    const main = partLook(this.style);
+    const looks = [main], sigs = [JSON.stringify(main)];
+    const of = new Uint8Array(styles ? styles.length : 1);
+    for (let k = 1; styles && k < styles.length; k++) {
+      const L = partLook(styles[k]), sig = JSON.stringify(L);
+      let slot = sigs.indexOf(sig);
+      if (slot < 0 && looks.length < 4) { slot = looks.length; looks.push(L); sigs.push(sig); }
+      of[k] = slot < 0 ? 0 : slot;
+    }
+    this._lookOf = of;
+    this._looks = looks.length > 1 ? looks : null;
+  }
+
+  _lookUniforms(p) {
+    const gl = this.gl, u = p.uniforms, looks = this._looks;
+    gl.uniform1i(u.uLooks, looks ? 1 : 0);
+    if (!looks) return;
+    const low = this._lowTier();
+    const f = (n) => new Float32Array(4 * n);
+    const light = f(4), dir = f(4), line = f(4), lineCol = f(4), grid = f(4), gridCol = f(4), tilt = f(4);
+    const bond = f(8), dash = f(16);
+    looks.forEach((L, k) => {
+      light.set(L.light, 4 * k);
+      dir.set([...L.dir, Math.max(0, L.shading)], 4 * k);
+      line.set([low ? 0 : L.outline.px, low ? 0 : L.outline.A, L.bond.shade, L.bond.gloss], 4 * k);
+      lineCol.set(parseColor(L.outline.color || "#000000").slice(0, 3), 4 * k);
+      if (L.grid) {
+        grid.set([L.grid.n, L.grid.px, L.grid.frame, 0], 4 * k);
+        gridCol.set(parseColor(L.grid.color).slice(0, 3), 4 * k);
+        tilt.set(L.grid.tilt, 4 * k);
+      }
+      bond.set([...L.bond.sel, L.bond.gap, 0], 8 * k);
+      dash.set(dashUniforms(L.bond), 16 * k);
+    });
+    gl.uniform4fv(u.uLookLight, light);
+    gl.uniform4fv(u.uLookDir, dir);
+    gl.uniform4fv(u.uLookLine, line);
+    gl.uniform4fv(u.uLookLineColor, lineCol);
+    gl.uniform4fv(u.uLookGrid, grid);
+    gl.uniform4fv(u.uLookGridColor, gridCol);
+    gl.uniform4fv(u.uLookGridTilt, tilt);
+    if (u.uLookBond) gl.uniform4fv(u.uLookBond, bond);
+    if (u.uLookDash) gl.uniform4fv(u.uLookDash, dash);
+  }
 
   _computeColors() {
     const n = this._n, s = this.style;
@@ -775,6 +930,7 @@ export class Viewer {
       inst: this._inst, atomStyle: mixed ? this._atomStyle : null, styles,
       radiusOverride: this._scaledBondRadii(), colorOverride: this._bondColorOverride,
       orderColor: (code) => to255(bondColorForOrder(code || 1, this.style)),
+      looks: mixed && this._looks ? this._lookOf : null,
     });
     this._instStyle = res;
     const globalWire = this.style.representation === "wireframe";
@@ -903,6 +1059,7 @@ export class Viewer {
       if (col[4 * i + 3] < 255) v |= 4;
       if (this._joint && this._joint[i]) v |= 8;
       if (this._noPick && this._noPick[i]) v |= 16;
+      if (this._looks) v |= (this._lookOf[this._styleIndex(i)] & 3) << 5;   // look slot (part looks)
       f[i] = v;
     }
     this._flags = f;
@@ -1037,6 +1194,7 @@ export class Viewer {
     if (this.gl) this._uploadMesh(id, m);
     this._boundsDirty = true;
     this.requestRender();
+    this._emit("objects-changed", { kind: "mesh", id });
     return id;
   }
 
@@ -1054,6 +1212,7 @@ export class Viewer {
     if (this.gl) this._uploadMesh(id, m);
     this._boundsDirty = true;
     this.requestRender();
+    this._emit("objects-changed", { kind: "mesh", id });
     return id;
   }
 
@@ -1113,6 +1272,7 @@ export class Viewer {
   updateMesh(id, style) {
     const m = this.meshes.get(id);
     if (!m) return false;
+    m.rev = (m.rev || 0) + 1;
     const wasVisible = m.visible;
     this._setMeshStyle(m, style || {});
     if (m.visible !== wasVisible) this._boundsDirty = true;
@@ -1131,6 +1291,7 @@ export class Viewer {
       if (this.gl) { this._freeMesh(m); this._uploadMesh(id, m); }
     }
     this.requestRender();
+    this._emit("objects-changed", { kind: "mesh", id });
     return true;
   }
 
@@ -1146,6 +1307,7 @@ export class Viewer {
     this._freeSlot("mesh", id);
     this._boundsDirty = true;
     this.requestRender();
+    this._emit("objects-changed", { kind: "mesh", id });
     return true;
   }
 
@@ -1156,6 +1318,7 @@ export class Viewer {
       gl.deleteVertexArray(m.gpu.vao);
       if (m.gpu.wireVao) gl.deleteVertexArray(m.gpu.wireVao);
       if (m.gpu.wireLineVao) gl.deleteVertexArray(m.gpu.wireLineVao);
+      this._freeWireClip(m);
       if (m.gpu.vol) gl.deleteTexture(m.gpu.vol);
     }
     m.gpu = null;
@@ -1292,6 +1455,14 @@ export class Viewer {
     m.gpu.wireVao = vao;
     m.gpu.wireCount = e.length;
     const { seg, cols, scal, count: k } = Viewer.meshWireAttributes(e, m.positions, m.gpu.vertexColor ? m.colors : null, m.gpu.hasScalars ? m.scalars : null);
+    const L = this._wireLineVao(seg, cols, scal);
+    m.gpu.buffers.push(...L.buffers);
+    m.gpu.wireLineVao = L.vao;
+    m.gpu.wireLineCount = k;
+  }
+
+  _wireLineVao(seg, cols, scal) {
+    const gl = this.gl, buffers = [];
     const lvao = gl.createVertexArray();
     gl.bindVertexArray(lvao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this._bquadBuf);
@@ -1304,7 +1475,7 @@ export class Viewer {
     gl.enableVertexAttribArray(2);
     gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 24, 12);
     gl.vertexAttribDivisor(2, 1);
-    m.gpu.buffers.push(sb);
+    buffers.push(sb);
     if (cols) {                         // MESHWIRE + VCOLOR: aCol (location 3) at A, aColB (5) at B
       const cb = createBuffer(gl, cols);
       gl.enableVertexAttribArray(3);
@@ -1313,18 +1484,38 @@ export class Viewer {
       gl.enableVertexAttribArray(5);
       gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, 16);
       gl.vertexAttribDivisor(5, 1);
-      m.gpu.buffers.push(cb);
+      buffers.push(cb);
     }
     if (scal) {                         // MESHWIRE + SCALAR: aScal (location 6) = values at A, B
       const vb = createBuffer(gl, scal);
       gl.enableVertexAttribArray(6);
       gl.vertexAttribPointer(6, 2, gl.FLOAT, false, 8, 0);
       gl.vertexAttribDivisor(6, 1);
-      m.gpu.buffers.push(vb);
+      buffers.push(vb);
     }
     gl.bindVertexArray(null);
-    m.gpu.wireLineVao = lvao;
-    m.gpu.wireLineCount = k;
+    return { vao: lvao, buffers };
+  }
+
+  _wireClipped(m, planes) {
+    const sig = planes.map((q) => `${q.normal[0]},${q.normal[1]},${q.normal[2]},${q.offset}`).join(";");
+    const g = m.gpu;
+    if (g.wireClip?.sig === sig) return g.wireClip;
+    this._freeWireClip(m);
+    g.wireAttrs ||= Viewer.meshWireAttributes(meshEdges(m.indices, m.positions.length / 3), m.positions, g.vertexColor ? m.colors : null, g.hasScalars ? m.scalars : null);
+    const A = g.wireAttrs;
+    const c = Viewer.clipSegments(A.seg, A.cols, A.scal, planes, A.count);
+    const L = this._wireLineVao(c.seg, c.cols, c.scal);
+    g.wireClip = { sig, vao: L.vao, buffers: L.buffers, count: c.count };
+    return g.wireClip;
+  }
+
+  _freeWireClip(m) {
+    const gl = this.gl, w = m.gpu?.wireClip;
+    if (!gl || !w) return;
+    for (const b of w.buffers) gl.deleteBuffer(b);
+    gl.deleteVertexArray(w.vao);
+    m.gpu.wireClip = null;
   }
 
   static meshWireAttributes(edges, positions, colors = null, scalars = null) {
@@ -1387,6 +1578,7 @@ export class Viewer {
     if (this.gl) this._uploadVectors(id, v);
     this._boundsDirty = true;
     this.requestRender();
+    this._emit("objects-changed", { kind: "vectors", id });
     return id;
   }
 
@@ -1398,6 +1590,7 @@ export class Viewer {
     this._freeSlot("vector", id);
     this._boundsDirty = true;
     this.requestRender();
+    this._emit("objects-changed", { kind: "vectors", id });
     return true;
   }
 
@@ -1455,6 +1648,7 @@ export class Viewer {
     if (this.gl) this._uploadLines(id, l);
     this._boundsDirty = true;
     this.requestRender();
+    this._emit("objects-changed", { kind: "lines", id });
     return id;
   }
 
@@ -1465,7 +1659,78 @@ export class Viewer {
     this.lines.delete(id);
     this._boundsDirty = true;
     this.requestRender();
+    this._emit("objects-changed", { kind: "lines", id });
     return true;
+  }
+
+  addTexts(id, spec = {}) {
+    const raw = Array.isArray(spec.texts) ? spec.texts : [];
+    const texts = raw.map((t) => String(t ?? ""));
+    const atoms = spec.atoms ? Int32Array.from(flat(spec.atoms) ?? []) : null;
+    const pos = !atoms && spec.positions ? Float32Array.from(flat(spec.positions) ?? []) : null;
+    const k = Math.min(texts.length, atoms ? atoms.length : pos ? Math.floor(pos.length / 3) : 0);
+    const num = (v, d) => (Number.isFinite(+v) ? +v : d);
+    const colors = Array.isArray(spec.colors) && spec.colors.length >= k ? spec.colors.slice(0, k).map((c) => parseColor(c, [0.13, 0.13, 0.13, 1])) : null;
+    const t = {
+      id, k, texts: texts.slice(0, k), positions: pos, atoms,
+      color: parseColor(spec.color ?? "#202020", [0.13, 0.13, 0.13, 1]), colors,
+      size: Math.max(4, Math.min(96, num(spec.size, 12))), bold: spec.bold !== false,
+      dx: num(spec.dx, 6), dy: num(spec.dy, -6),
+      halo: spec.halo === null || spec.halo === false ? null : parseColor(spec.halo ?? "#ffffff", [1, 1, 1, 1]),
+      stack: spec.stack !== false, visible: spec.visible !== false, align: spec.align === "center" ? "center" : "left",
+    };
+    this.texts.set(id, t);
+    this.overlay?.requestDraw?.();
+    this.requestRender();
+    this._emit("objects-changed", { kind: "texts", id });
+    return id;
+  }
+
+  removeTexts(id) {
+    if (!this.texts.delete(id)) return false;
+    this.overlay?.requestDraw?.();
+    this.requestRender();
+    this._emit("objects-changed", { kind: "texts", id });
+    return true;
+  }
+
+  _drawTexts(ctx, frame) {
+    if (!this.texts.size) return;
+    const k = frame.pixelScale || 1;
+    const css = (c) => `rgba(${Math.round(255 * c[0])}, ${Math.round(255 * c[1])}, ${Math.round(255 * c[2])}, ${c[3] ?? 1})`;
+    for (const t of this.texts.values()) {
+      if (!t.visible || !t.k) continue;
+      let scr = null;
+      if (t.positions) scr = frame.project(t.positions);
+      const size = t.size * k;
+      ctx.save();
+      ctx.font = `${t.bold ? "bold " : ""}${+size.toFixed(2)}px Segoe UI, Arial, sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 3 * k;
+      const used = [];
+      for (let i = 0; i < t.k; i++) {
+        const text = t.texts[i];
+        if (!text) continue;
+        let p;
+        if (t.atoms) {
+          const a = t.atoms[i];
+          if (!(a >= 0) || (this._hidden && this._hidden[a])) continue;
+          p = frame.atomScreen(a);
+        } else p = [scr[3 * i], scr[3 * i + 1], scr[3 * i + 2]];
+        if (!p || !(p[2] >= 0) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+        const w = ctx.measureText(text).width, x = p[0] + t.dx * k - (t.align === "center" ? w / 2 : 0);
+        let y = p[1] + t.dy * k;
+        if (t.stack) for (let s = 0; s < 4 && used.some((u) => x < u.x + u.w && x + w > u.x && Math.abs(y - u.y) < size + 2 * k); s++) y += size + 3 * k;
+        used.push({ x, y, w });
+        if (t.halo) { ctx.strokeStyle = css(t.halo); ctx.strokeText(text, x, y); }
+        ctx.fillStyle = css(t.colors ? t.colors[i] : t.color);
+        ctx.fillText(text, x, y);
+        if (!frame.export) frame.report?.({ x0: x - 2 * k, y0: y - size * 0.6 - 2 * k, x1: x + w + 2 * k, y1: y + size * 0.6 + 2 * k });
+      }
+      ctx.restore();
+    }
   }
 
   _uploadLines(id, l) {
@@ -1870,6 +2135,16 @@ export class Viewer {
     gl.uniform1f(u.uFogStrength, s.fog.strength);
     gl.uniform1f(u.uZFront, fp.zFront);
     gl.uniform1f(u.uZBack, fp.zBack);
+    const fo = fp.fogOverride;        // surface layer (renderLayer): the depth cue of the vector picture (fogUniforms)
+    if (fo) {
+      gl.uniform1i(u.uFogMode, fo.mode);
+      gl.uniform3fv(u.uFogColor, fo.color);
+      gl.uniform3fv(u.uFogLab, fo.lab);
+      gl.uniform1f(u.uFogStart, fo.start);
+      gl.uniform1f(u.uFogStrength, fo.strength);
+      gl.uniform1f(u.uZFront, fo.zFront);
+      gl.uniform1f(u.uZBack, fo.zBack);
+    }
     gl.uniform1i(u.uFogToAlpha, fp.fogToAlpha ? 1 : 0);
     gl.uniform3fv(u.uSelColor, parseColor(fp.look?.selection?.color ?? s.selectionColor).slice(0, 3));
     gl.uniform1f(u.uSelTint, s.selection.mode === "halo" ? 0 : s.selection.tint);
@@ -1936,6 +2211,7 @@ export class Viewer {
       gl.uniform2fv(u.uGridTilt, gridTiltAngles(s));
     }
     this._ellipsoidUniforms(p, fp);
+    this._lookUniforms(p);
     gl.bindVertexArray(this._atomVao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._n);
   }
@@ -1960,6 +2236,7 @@ export class Viewer {
     gl.uniform1f(u.uBondShade, Number.isFinite(b.shade) ? b.shade : 1); // bond.shade (R37, CYLview's darker bonds)
     gl.uniform1f(u.uBondGloss, Number.isFinite(b.gloss) ? b.gloss : 1); // bond.gloss (R42, HOUKMOL's matte sticks)
     gl.uniform4f(u.uBondGrad, b.gradient.enabled ? b.gradient.strength : 0, s.gradient.hueShift, s.gradient.lightShift, s.gradient.satShift);
+    this._lookUniforms(p);
     const pc = this._periodicCellMats();
     gl.uniform1i(u.uPeriodic, pc ? (this.periodicBonds === "show" ? 2 : 1) : 0);
     gl.uniform1i(u.uPeriodicSide, 0);
@@ -2047,8 +2324,9 @@ export class Viewer {
     }
   }
 
-  _meshUniforms(p, m) {
+  _meshUniforms(p, m, fp) {
     const gl = this.gl, u = p.uniforms;
+    this._clipUniforms(p, m.id, fp);
     gl.uniform1i(u.uHasNormals, m.gpu.hasNormals ? 1 : 0);
     gl.uniform1i(u.uVertexColor, m.gpu.vertexColor ? 1 : 0);
     gl.uniform4fv(u.uMeshColor, m.color);
@@ -2115,7 +2393,9 @@ export class Viewer {
 
   _drawMeshes(fp, which, pick, defines = {}, extra = null) {
     const gl = this.gl;
-    for (const m of this.meshes.values()) {
+    const only = fp.layer ? fp.layer.only : null;          // surface layer (renderLayer): only the meshes of its pass
+    for (const [id, m] of this.meshes) {
+      if (only && !only.has(id)) continue;
       if (!m.visible || !m.gpu || (m.wireframe && !pick)) continue; // wireframes: _drawMeshWires
       if (pick && !m.pickable) continue;
       const opaque = this._meshOpaque(m);
@@ -2128,7 +2408,7 @@ export class Viewer {
       if (m.gpu.spheres) d.SPHERES = 1;
       const p = this._prog("mesh", d);
       this._common(p, fp);
-      this._meshUniforms(p, m);
+      this._meshUniforms(p, m, fp);
       if (which === "opaque" || pick) gl.uniform1f(p.uniforms.uOpacity, 1);
       extra?.(p);
       this._drawMesh(p, m);
@@ -2190,15 +2470,16 @@ export class Viewer {
 
   _drawMeshWires(fp) {
     const gl = this.gl;
+    const only = fp.layer ? fp.layer.only : null;          // surface layer: its draw set only
     let any = false;
-    for (const m of this.meshes.values()) if (m.visible && m.gpu && m.wireframe) { any = true; break; }
+    for (const [id, m] of this.meshes) if (m.visible && m.gpu && m.wireframe && (!only || only.has(id))) { any = true; break; }
     if (!any) return;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     gl.enable(gl.DEPTH_TEST);
-    for (const m of this.meshes.values()) {
-      if (!m.visible || !m.gpu || !m.wireframe) continue;
+    for (const [id, m] of this.meshes) {
+      if (!m.visible || !m.gpu || !m.wireframe || (only && !only.has(id))) continue;
       this._meshWire(m);
       if (!m.gpu.wireLineCount) continue;
       const d = Viewer.meshWireDefines(m.gpu);
@@ -2218,8 +2499,11 @@ export class Viewer {
       gl.uniform1f(u.uDepthBias, 0);
       gl.vertexAttrib4f(3, 0, 0, 0, 1);
       gl.vertexAttrib2f(4, -1, -1);
-      gl.bindVertexArray(m.gpu.wireLineVao);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, m.gpu.wireLineCount);
+      const planes = this._clip?.length ? this.clipPlanesFor(id) : NO_PLANES;
+      const wc = planes.length ? this._wireClipped(m, planes) : null;
+      if (wc && !wc.count) continue;
+      gl.bindVertexArray(wc ? wc.vao : m.gpu.wireLineVao);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, wc ? wc.count : m.gpu.wireLineCount);
     }
     gl.depthMask(true);
     gl.disable(gl.BLEND);
@@ -2547,6 +2831,7 @@ export class Viewer {
     gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, scene.depthTexture);
     const p = this._prog("atom", { VDW: 1 });
     this._common(p, fp);
+    this._clipUniforms(p, "vdw", fp);
     const u = p.uniforms;
     gl.uniform1i(u.uPass, 3);
     gl.uniform1i(u.uDisc, 0);
@@ -2590,10 +2875,11 @@ export class Viewer {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  _meshesPeel(scene, aux, fp) {
+  _meshesPeel(scene, aux, fp, extraDraw = null) {
     const gl = this.gl;
     const W = scene.width, H = scene.height;
-    const mk = (depth) => new Target(gl, { color: [{ internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE }], depth });
+    const cf = fp.layer?.colorFormat || { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE };
+    const mk = (depth) => new Target(gl, { color: [cf], depth });
     aux.peelA ??= mk("texture");
     aux.peelB ??= mk("texture");
     aux.peelAcc ??= mk(null);
@@ -2602,7 +2888,8 @@ export class Viewer {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     const copy = this._prog("copy");
-    const layers = Math.max(1, Math.min(8, Math.round(this.style.quality.peelLayers) || 4));
+    const layers = fp.layer?.peelLayers || Math.max(1, Math.min(8, Math.round(this.style.quality.peelLayers) || 4));
+    const defs = fp.layer?.surfFront ? { PEEL: 1, LAYER_HL: 1 } : { PEEL: 1 };
     for (let k = 0; k < layers; k++) {
       const T = k % 2 ? aux.peelB : aux.peelA, prev = k % 2 ? aux.peelA : aux.peelB;
       T.bind();
@@ -2616,11 +2903,14 @@ export class Viewer {
       this._bindAtomTextures();
       gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, scene.depthTexture);
       gl.activeTexture(gl.TEXTURE7); gl.bindTexture(gl.TEXTURE_2D, k ? prev.depthTexture : scene.depthTexture);
-      this._drawMeshes(fp, "transparent", false, { PEEL: 1 }, (p) => {
+      fp.layer?.bindPeel?.();
+      this._drawMeshes(fp, "transparent", false, defs, (p) => {
         gl.uniform1i(p.uniforms.uOpaqueDepth, 6);
         gl.uniform1i(p.uniforms.uPrevDepth, 7);
         gl.uniform1i(p.uniforms.uPeelIndex, k);
+        if (defs.LAYER_HL) gl.uniform1i(p.uniforms.uSurfFront, 9);
       });
+      extraDraw?.(k);
       aux.peelAcc.bind();
       gl.disable(gl.DEPTH_TEST);
       gl.depthMask(false);
@@ -2679,7 +2969,7 @@ export class Viewer {
         }
         const p = this._prog("mesh", d);
         this._common(p, fp);
-        this._meshUniforms(p, m);
+        this._meshUniforms(p, m, fp);
         if (m.gpu.spheres) { gl.disable(gl.CULL_FACE); this._drawMesh(p, m); gl.enable(gl.CULL_FACE); continue; }
         gl.bindVertexArray(m.gpu.vao);
         gl.cullFace(face);
@@ -3127,6 +3417,238 @@ export class Viewer {
       ctx.putImageData(img, t.x, t.y);
       if (tiles.length > 1) await yieldToEventLoop(); // keep the UI responsive on huge exports
     }
+  }
+
+  async renderLayer({ width, height, ss = 2, camera = null, region, viewSize = null, draw = [], hold = [], holdouts = null,
+    fog = null, mode = "svg", signal = null, onProgress = null, kit = null, rect = null, appearance = null } = {}) {
+    const gl = this.gl;
+    if (!gl || this._lost || gl.isContextLost()) throw new Error("renderLayer: WebGL 2 is not available");
+    const K = kit;
+    if (!K?.HoldoutPass || !K.LAYER_RESOLVE_FS) throw new Error("renderLayer: the surface layer helpers (features/export/layer_gl.js LAYER_KIT) are missing");
+    const { regionFrustum, composeFrustum, fogUniforms, alphaBBox } = K;
+    try { this.app?.display?.flushStyle?.(); } catch (e) { console.error("renderLayer: style flush", e); }
+    this._syncSize();
+    this._updateSceneBounds();
+    const t0 = performance.now();
+    const W = Math.max(1, Math.round(width)), H = Math.max(1, Math.round(height));
+    const vs = viewSize?.w > 0 && viewSize?.h > 0 ? { w: +viewSize.w, h: +viewSize.h } : { w: this._cssW, h: this._cssH };
+    const cam = new Camera();
+    cam.setState(camera || this.camera.getState());
+    cam.setViewport(vs.w, vs.h);
+    const sc = this.camera.sceneCenter, R0 = this.camera.sceneRadius;
+    cam.setScene(sc, R0);
+    if (holdouts && holdouts.nOpaque + holdouts.nPartial > 0) {
+      const V = cam.viewMatrix();
+      const zc = V[2] * sc[0] + V[6] * sc[1] + V[10] * sc[2] + V[14];
+      const d = cam.distance;
+      const need = Math.max(Math.abs(holdouts.zMax - d - zc), Math.abs(holdouts.zMin - d - zc));
+      if (need > R0) cam.setScene(sc, need);
+    }
+    const emf = mode === "emf";
+    const usable = (id) => { const m = this.meshes.get(id); return !!(m && m.visible && m.gpu); };
+    const drawIds = new Set([...(draw || [])].filter(usable));
+    const holdIds = new Set([...(hold || [])].filter((id) => usable(id) && !drawIds.has(id)));
+    const opaqueMesh = (id) => this._meshOpaque(this.meshes.get(id));
+    const drawT = new Set([...drawIds].filter((id) => !this.meshes.get(id).wireframe && !opaqueMesh(id)));
+    const holdO = new Set([...holdIds].filter((id) => emf || opaqueMesh(id)));
+    const holdT = new Set([...holdIds].filter((id) => !holdO.has(id)));
+    const HP = new K.HoldoutPass(gl, (k, d) => this.programs.get("holdout", K.HOLDOUT_VS, K.HOLDOUT_FS, d));
+    const RGBA8 = { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE };
+    const cf = this.caps.colorBufferFloat ? { internalFormat: gl.RGBA16F, format: gl.RGBA, type: gl.HALF_FLOAT } : RGBA8;
+    const rx = rect ? Math.max(0, Math.min(W - 1, Math.floor(rect.x))) : 0, ry = rect ? Math.max(0, Math.min(H - 1, Math.floor(rect.y))) : 0;
+    const RW = rect ? Math.max(1, Math.min(W - rx, Math.ceil(rect.x + rect.w) - rx)) : W;
+    const RH = rect ? Math.max(1, Math.min(H - ry, Math.ceil(rect.y + rect.h) - ry)) : H;
+    const E = { F: null, U: null, out: null, aux: {} };
+    let appTex = null;
+    const out = new Uint8Array(RW * RH * 4);
+    let passes = 0, plan = null;
+    try {
+      HP.upload(holdouts);
+      const partial = !emf && (HP.has("partial") || holdT.size > 0);
+      const ap = partial && appearance?.data && K.appearanceXf && appearance.cw > 0 && appearance.ch > 0 ? appearance : null;
+      if (ap) {
+        appTex = createTexture(gl, { internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, width: ap.cw, height: ap.ch,
+          data: ap.data instanceof Uint8Array ? ap.data : new Uint8Array(ap.data.buffer, ap.data.byteOffset, ap.data.byteLength) });
+      }
+      const k = this._pixelScale ?? 1;
+      plan = planExport({ viewWidth: RW, viewHeight: RH, width: RW, height: RH, supersample: Math.max(1, Math.min(4, Math.round(ss) || 1)),
+        maxTarget: Math.min(this.caps.maxTexture, this.caps.maxRenderbuffer, 1024) });
+      const rf = regionFrustum(region, vs);
+      const pxRatio = ((plan.ss * W) / region.w) * k;
+      const fo = fogUniforms(fog, cam.distance);
+      const fogOverride = { ...fo, lab: labFromRgb255(fo.color.map((v) => Math.round(v * 255))) };
+      const peelLayers = Math.max(1, Math.min(8, (Math.round(this.style.quality.peelLayers) || 4) + (partial ? 1 : 0)));
+      E.F = new Target(gl, { color: [cf], depth: "texture" });
+      E.out = new Target(gl, { color: [RGBA8], depth: null });
+      for (let ti = 0; ti < plan.tiles.length; ti++) {
+        const t0t = plan.tiles[ti];
+        const t = { x: rx + t0t.x, y: ry + t0t.y, w: t0t.w, h: t0t.h };       // layer px
+        if (signal?.aborted) throw new DOMException("The surface layer was cancelled", "AbortError");
+        if (this.gl !== gl || gl.isContextLost()) throw new Error("renderLayer: the graphics context was lost");
+        const TW = t.w * plan.ss, TH = t.h * plan.ss;
+        const fp = this._frameParams(cam, TW, TH, pxRatio, composeFrustum(rf, tileFrustum(t, W, H)), false, plan.ss, k);
+        Object.assign(fp, { look: null, vib: 0, fogToAlpha: false, points: false, lodLines: false, dof: null, fogOverride });
+        fp.layer = { only: drawIds, colorFormat: cf, peelLayers, surfFront: null, bindPeel: null };
+        const hoArgs = { proj: fp.proj, eyeDist: cam.distance, outRect: [t.x, t.y, t.w, t.h] };
+        let hfront = null;
+        if (partial && HP.has("partial")) {
+          E.aux.hfront ??= new Target(gl, { color: [], depth: "texture" });
+          E.aux.hfront.resize(TW, TH);
+          E.aux.hfront.bind();
+          gl.depthMask(true);
+          gl.clearDepth(1);
+          gl.clear(gl.DEPTH_BUFFER_BIT);
+          gl.enable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LESS);
+          gl.disable(gl.BLEND);
+          gl.colorMask(false, false, false, false);
+          HP.draw("all", hoArgs);
+          gl.colorMask(true, true, true, true);
+          hfront = E.aux.hfront.depthTexture;
+        }
+        const appear = appTex ? { tex: appTex, xf: K.appearanceXf(ap, t, plan.ss) } : null;
+        const o = { HP, hoArgs, hfront, holdO, holdT, drawIds, drawT, partial, emf, appear };
+        E.F.resize(TW, TH);
+        this._layerPass(E.F, E.aux, fp, { ...o, withDraw: true });
+        passes++;
+        if (partial) {
+          E.U ??= new Target(gl, { color: [cf], depth: "texture" });
+          E.U.resize(TW, TH);
+          this._layerPass(E.U, E.aux, fp, { ...o, withDraw: false });
+          passes++;
+        }
+        E.out.resize(t.w, t.h);
+        E.out.bind();
+        this._layerResolve(E.F, partial ? E.U : null, plan.ss, K.LAYER_RESOLVE_FS);
+        const px = new Uint8Array(4 * t.w * t.h);
+        gl.readPixels(0, 0, t.w, t.h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        const row = 4 * t.w;
+        for (let y = 0; y < t.h; y++) {                   // GL rows bottom-up -> the layer's rows top-first
+          const s0 = (t.h - 1 - y) * row;
+          out.set(px.subarray(s0, s0 + row), ((t0t.y + y) * RW + t0t.x) * 4);
+        }
+        try { onProgress?.((ti + 1) / plan.tiles.length); } catch (_) { /* ignore */ }
+        await yieldToEventLoop();                        // keep the UI responsive between tiles
+      }
+    } finally {
+      if (this.gl === gl && !gl.isContextLost()) {
+        HP.destroy();
+        for (const t of [E.F, E.U, E.out, ...Object.values(E.aux)]) t?.destroy?.();
+        if (appTex) gl.deleteTexture(appTex);
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(true);
+      }
+      this.requestRender();
+    }
+    return { rgba: out, width: RW, height: RH, origin: [rx, ry], bbox: alphaBBox(out, RW, RH), ms: Math.round(performance.now() - t0),
+      passes, ss: plan.ss, tiles: plan.tiles.length };
+  }
+
+  _layerPass(T, aux, fp, o) {
+    const gl = this.gl;
+    T.bind();
+    gl.colorMask(true, true, true, true);
+    gl.depthMask(true);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clearDepth(1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    this._bindAtomTextures();
+    gl.colorMask(false, false, false, false);
+    o.HP.draw(o.emf ? "all" : "opaque", o.hoArgs);
+    if (o.holdO.size) { fp.layer.only = o.holdO; this._drawMeshes(fp, o.emf ? "all" : "opaque", false); }
+    gl.colorMask(true, true, true, true);
+    if (o.withDraw) { fp.layer.only = o.drawIds; this._drawMeshes(fp, "opaque", false); }
+    const surfT = o.withDraw && o.drawT.size > 0;
+    if (surfT || o.partial) {
+      fp.layer.surfFront = null;
+      if (surfT && o.partial) {
+        aux.sfront ??= new Target(gl, { color: [], depth: "texture" });
+        aux.sfront.resize(T.width, T.height);
+        Viewer._blitDepth(gl, T, aux.sfront);
+        aux.sfront.bind();
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+        gl.colorMask(false, false, false, false);
+        this._bindAtomTextures();
+        fp.layer.only = o.drawT;
+        this._drawMeshes(fp, "transparent", false);
+        gl.colorMask(true, true, true, true);
+        fp.layer.surfFront = aux.sfront.depthTexture;
+      }
+      fp.layer.bindPeel = () => {
+        if (fp.layer.surfFront) { gl.activeTexture(gl.TEXTURE9); gl.bindTexture(gl.TEXTURE_2D, fp.layer.surfFront); }
+        if (o.hfront) { gl.activeTexture(gl.TEXTURE10); gl.bindTexture(gl.TEXTURE_2D, o.hfront); }
+      };
+      fp.layer.only = o.withDraw ? o.drawT : new Set();
+      this._meshesPeel(T, aux, fp, o.partial ? (k) => this._layerPeelExtra(fp, o, k) : null);
+      T.bind();
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
+    if (o.withDraw) {
+      fp.layer.only = o.drawIds;
+      this._bindAtomTextures();
+      this._drawMeshWires(fp);
+    }
+    fp.layer.only = o.drawIds;
+  }
+
+  _layerPeelExtra(fp, o, k) {
+    const gl = this.gl;
+    const ap = o.appear;
+    const apSetup = (p) => {
+      if (!ap) return;
+      gl.activeTexture(gl.TEXTURE13);
+      gl.bindTexture(gl.TEXTURE_2D, ap.tex);
+      gl.uniform1i(p.uniforms.uAppear, 13);
+      gl.uniform4f(p.uniforms.uApXf, ap.xf[0], ap.xf[1], ap.xf[2], ap.xf[3]);
+    };
+    const setup = (p) => {
+      gl.uniform1i(p.uniforms.uOpaqueDepth, 6);
+      gl.uniform1i(p.uniforms.uPrevDepth, 7);
+      gl.uniform1i(p.uniforms.uPeelIndex, k);
+      gl.uniform1i(p.uniforms.uHoldFront, 10);
+      apSetup(p);
+    };
+    if (o.HP.has("partial")) o.HP.draw("partial", { ...o.hoArgs, defines: ap ? { PEEL: 1, HOLDOUT_FRONT: 1, APPEAR: 1 } : { PEEL: 1, HOLDOUT_FRONT: 1 }, setup });
+    if (o.holdT.size) {
+      const keep = fp.layer.only;
+      fp.layer.only = o.holdT;
+      this._bindAtomTextures();
+      this._drawMeshes(fp, "transparent", false, ap ? { PEEL: 1, HOLDOUT_COLOR: 1, HOLDOUT_APPEAR: 1 } : { PEEL: 1, HOLDOUT_COLOR: 1 }, (p) => {
+        gl.uniform1i(p.uniforms.uOpaqueDepth, 6);
+        gl.uniform1i(p.uniforms.uPrevDepth, 7);
+        gl.uniform1i(p.uniforms.uPeelIndex, k);
+        apSetup(p);
+      });
+      fp.layer.only = keep;
+    }
+  }
+
+  _layerResolve(F, U, ss, fs) {
+    const gl = this.gl;
+    const p = this.programs.get("layerResolve", POST_VS, fs);
+    gl.useProgram(p.program);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.colorMask(true, true, true, true);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, F.textures[0]);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, (U || F).textures[0]);
+    gl.uniform1i(p.uniforms.uF, 4);
+    gl.uniform1i(p.uniforms.uU, 5);
+    gl.uniform1i(p.uniforms.uHasU, U ? 1 : 0);
+    gl.uniform1i(p.uniforms.uSS, Math.max(1, Math.round(ss)));
+    gl.bindVertexArray(this._emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
   destroy() {

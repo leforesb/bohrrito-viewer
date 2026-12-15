@@ -39,6 +39,50 @@ export function drawAxes(ctx, m, { x, y, size = 64, colors = ["#d62728", "#2ca02
   ctx.restore();
 }
 
+export function textReporter(ctx, base, report) {
+  if (typeof report !== "function" || !ctx) return null;
+  let inv = null;
+  try { inv = base && typeof base.inverse === "function" ? base.inverse() : null; } catch (_) { inv = null; }
+  const own = { fillText: Object.prototype.hasOwnProperty.call(ctx, "fillText"), strokeText: Object.prototype.hasOwnProperty.call(ctx, "strokeText") };
+  const fill = ctx.fillText, stroke = ctx.strokeText;
+  const box = (text, x, y) => {
+    try {
+      const t = String(text ?? "");
+      if (!t || !Number.isFinite(x) || !Number.isFinite(y)) return;
+      const m = ctx.measureText ? ctx.measureText(t) : null;
+      const px = Number.parseFloat(/(\d+(?:\.\d+)?)px/.exec(String(ctx.font || ""))?.[1]) || 12;
+      const w = Number.isFinite(m?.width) ? m.width : t.length * px * 0.6;
+      let l = m?.actualBoundingBoxLeft, r = m?.actualBoundingBoxRight, a = m?.actualBoundingBoxAscent, d = m?.actualBoundingBoxDescent;
+      if (!Number.isFinite(l) || !Number.isFinite(r)) {
+        const al = ctx.textAlign;
+        l = al === "center" ? w / 2 : al === "right" || al === "end" ? w : 0;
+        r = w - l;
+      }
+      if (!Number.isFinite(a) || !Number.isFinite(d)) {
+        const bl = ctx.textBaseline;
+        a = bl === "top" || bl === "hanging" ? 0 : bl === "middle" ? px * 0.6 : bl === "bottom" || bl === "ideographic" ? px : px * 0.8;
+        d = px - a;
+      }
+      const pad = 2;
+      const xs = [x - l - pad, x + r + pad], ys = [y - a - pad, y + d + pad];
+      const T = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
+      const M = T && inv ? inv.multiply(T) : null;
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const X of xs) for (const Y of ys) {
+        const u = M ? M.a * X + M.c * Y + M.e : X, v = M ? M.b * X + M.d * Y + M.f : Y;
+        if (u < x0) x0 = u; if (u > x1) x1 = u; if (v < y0) y0 = v; if (v > y1) y1 = v;
+      }
+      report({ x0, y0, x1, y1 });
+    } catch (_) { /* a context without measuring: nothing reported */ }
+  };
+  ctx.fillText = function (text, x, y, ...rest) { box(text, x, y); return fill.call(this, text, x, y, ...rest); };
+  ctx.strokeText = function (text, x, y, ...rest) { box(text, x, y); return stroke.call(this, text, x, y, ...rest); };
+  return () => {
+    if (own.fillText) ctx.fillText = fill; else delete ctx.fillText;
+    if (own.strokeText) ctx.strokeText = stroke; else delete ctx.strokeText;
+  };
+}
+
 export class Overlay {
   constructor(viewer, glCanvas) {
     this.viewer = viewer;
@@ -60,8 +104,8 @@ export class Overlay {
     this.glCanvas = glCanvas;
   }
 
-  add(fn, { order = 0, id = null, reserve = null } = {}) {
-    const e = { fn, order, id, reserve };
+  add(fn, { order = 0, id = null, reserve = null, extent = false } = {}) {
+    const e = { fn, order, id, reserve, extent: !!extent };
     this.callbacks.push(e);
     this.callbacks.sort((a, b) => a.order - b.order);
     this.requestDraw();
@@ -69,6 +113,8 @@ export class Overlay {
   }
 
   reportedExtent() { return this._reported ? { ...this._reported } : null; }
+
+  textIds() { return this.callbacks.filter((e) => e.extent && e.drewText && e.id != null).map((e) => String(e.id)); }
 
   remove(fnOrId) {
     const n = this.callbacks.length;
@@ -112,9 +158,13 @@ export class Overlay {
         else { ext.x0 = Math.min(ext.x0, b.x0); ext.y0 = Math.min(ext.y0, b.y0); ext.x1 = Math.max(ext.x1, b.x1); ext.y1 = Math.max(ext.y1, b.y1); }
       };
     } else frame.report ??= () => {};
+    const base = !frame.export && typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
     for (const e of this.callbacks) {
       ctx.save();
+      let drew = false;
+      const undo = e.extent && base ? textReporter(ctx, base, (b) => { drew = true; frame.report(b); }) : null;
       try { e.fn(ctx, frame); } catch (err) { console.error("overlay callback failed", err); }
+      if (undo) { undo(); e.drewText = drew; }
       ctx.restore();
     }
     if (!frame.export) {

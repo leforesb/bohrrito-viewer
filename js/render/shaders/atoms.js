@@ -1,4 +1,5 @@
-import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT } from "./common.js";
+import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT, LOOKS } from "./common.js";
+import { CLIP_GLSL } from "./mesh.js";
 
 export const ATOM_VS = /* glsl */ `#version 300 es
 ${PRELUDE}
@@ -138,6 +139,7 @@ ${PRELUDE}
 ${FRAG_CAMERA}
 ${SHADING}
 ${PICK_OUT}
+${LOOKS}
 uniform int uPass;
 uniform int uDisc;
 uniform int uTrueDepth;        // disc mode: 1 = depth of the real sphere surface, 0 = painter order (centre depth)
@@ -164,6 +166,7 @@ uniform float uMarkMinPx;       // one output pixel in logical px (exports: supe
 uniform float uMarkHeight;      // Å: relief of raised markings (R39)
 #ifdef VDW
 uniform sampler2D uOpaqueDepth;
+${CLIP_GLSL}
 #endif
 in vec3 vRay;
 flat in vec4 vE0;
@@ -180,6 +183,22 @@ flat in vec3 vStroke;
 flat in float vJoint;
 flat in float vFogA;
 out vec4 oColor;
+
+float lkOutPx, lkOutW, lkGrid, lkGridPx;
+vec3 lkOutCol, lkGridCol;
+int lkGridFrame;
+vec2 lkGridTilt;
+void initLook() {
+  gLook = atomLook(vId);
+  lkOutPx = uOutlinePx; lkOutW = uOutlineWorld; lkOutCol = uOutlineColor;
+  lkGrid = uGrid; lkGridPx = uGridPx; lkGridCol = uGridColor; lkGridFrame = uGridFrame; lkGridTilt = uGridTilt;
+  if (lookOwn()) {
+    vec4 o = uLookLine[gLook], g = uLookGrid[gLook];
+    lkOutPx = o.x; lkOutW = o.y; lkOutCol = uLookLineColor[gLook].rgb;
+    lkGrid = g.x; lkGridPx = g.y; lkGridFrame = int(g.z + 0.5);
+    lkGridCol = uLookGridColor[gLook].rgb; lkGridTilt = uLookGridTilt[gLook].xy;
+  }
+}
 
 float xyzrT(vec2 p) {
   const vec2 F = vec2(-0.34, 0.34);
@@ -396,7 +415,7 @@ void drawEllipsoid(vec3 ro, vec3 rd, vec3 C, float alpha) {
   float pw = pixelWorld(C.z);
   float minorPx = ellMinorRadius() / pw;
   bool flatLook = uDisc == 1;
-  float sw = flatLook ? uStrokeWorld / pw : (uOutlineWorld > 0.0 ? uOutlineWorld / pw : uOutlinePx);   // contour px
+  float sw = flatLook ? uStrokeWorld / pw : (lkOutW > 0.0 ? lkOutW / pw : lkOutPx);   // contour px
   float swIn = flatLook ? 0.5 * sw : sw, swOut = flatLook ? 0.5 * sw : 0.0;
   bool ridge = false;
   vec3 P, N;
@@ -424,7 +443,7 @@ void drawEllipsoid(vec3 ro, vec3 rd, vec3 C, float alpha) {
 #ifdef PICK
         oColor = packPick(1, vId);
 #else
-        emit(flatLook ? vStroke : uOutlineColor, alpha);
+        emit(flatLook ? vStroke : lkOutCol, alpha);
 #endif
         return;
       }
@@ -458,7 +477,7 @@ void drawEllipsoid(vec3 ro, vec3 rd, vec3 C, float alpha) {
       float tg = xyzrT(N.xy);
       col = tg < 0.4 ? mix(vHi, vColor.rgb, tg / 0.4) : mix(vColor.rgb, vLo, clamp((tg - 0.4) / 0.6, 0.0, 1.0));
     } else col = vColor.rgb;
-  } else col = shadeLit(vColor.rgb, N, V);
+  } else col = shadeLook(vColor.rgb, N, V);
   float dist, rate; vec3 T;
   if (ridge) {
     vec2 n2 = raisedNormal2(ridgeX, ridgeA, ridgeH);
@@ -467,7 +486,7 @@ void drawEllipsoid(vec3 ro, vec3 rd, vec3 C, float alpha) {
     if (flatLook) col = fogXyzr(col, vFogA);
   } else if (uMark == 2) {
     bool contour = -outPx < swIn;
-    vec3 cc = flatLook ? vStroke : uOutlineColor;
+    vec3 cc = flatLook ? vStroke : lkOutCol;
     if (ellMarking(P, C, N, dist, rate, T) >= 0)
       col = raisedMark(col, contour, cc, flatLook, N, V, rd, T, dist, rate, pixelWorld(P.z), minorPx);
     else if (contour) col = cc;
@@ -478,7 +497,7 @@ void drawEllipsoid(vec3 ro, vec3 rd, vec3 C, float alpha) {
       if (flatLook) mc = fogXyzr(mc, vFogA);
       col = mix(col, mc, cov);
     }
-    if (-outPx < swIn) col = flatLook ? vStroke : uOutlineColor;
+    if (-outPx < swIn) col = flatLook ? vStroke : lkOutCol;
   }
   if (vSel == 1 && uSelTint > 0.0) col = mix(col, uSelColor, uSelTint);
   if (flatLook) {
@@ -496,6 +515,7 @@ void drawEllipsoid(vec3 ro, vec3 rd, vec3 C, float alpha) {
 #endif
 
 void main() {
+  initLook();
   vec3 ro, rd;
   viewRay(vRay, ro, rd);
   vec3 C = vC.xyz;
@@ -566,6 +586,14 @@ void main() {
   }
   float t = (-b - sqrt(disc)) / a;
   vec3 P = ro + t * rd;
+#ifdef VDW
+  float inner = 1.0;
+  if (clipOut(P)) {                    // clip planes: the front is cut away, the inner face behind it shows
+    P = ro + ((-b + sqrt(disc)) / a) * rd;
+    if (clipOut(P)) discard;
+    inner = -1.0;
+  }
+#endif
 #ifdef PICK
   gl_FragDepth = windowDepth(P + vec3(0.0, 0.0, 2.0 * r * vJoint));
   oColor = packPick(1, vId);
@@ -575,19 +603,22 @@ void main() {
   if (gl_FragDepth >= texelFetch(uOpaqueDepth, ivec2(gl_FragCoord.xy), 0).r) discard;
 #endif
   vec3 N = (P - C) / r;
+#ifdef VDW
+  N *= inner;
+#endif
   vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-P);
-  vec3 col = shadeLit(vColor.rgb, N, V);
+  vec3 col = shadeLook(vColor.rgb, N, V);
 #ifndef VDW
-  if (uGrid > 0.0) {
-    float k = uGrid / 3.14159265;
+  if (lkGrid > 0.0) {
+    float k = lkGrid / 3.14159265;
     float dA;
-    if (uGridFrame == 1) {
+    if (lkGridFrame == 1) {
       vec3 w = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-C);
       vec3 u = normalize(cross(vec3(0.0, 1.0, 0.0), w));
       vec3 v = cross(w, u);
       vec3 Nv = vec3(dot(N, u), dot(N, v), dot(N, w));
-      float dV = abs(fract((atan(Nv.x, Nv.z + 1e-7) - uGridTilt.x) * k + 0.5) - 0.5) / k * length(Nv.xz);
-      float dH = abs(fract((atan(Nv.y, Nv.z + 1e-7) - uGridTilt.y) * k + 0.5) - 0.5) / k * length(Nv.yz);
+      float dV = abs(fract((atan(Nv.x, Nv.z + 1e-7) - lkGridTilt.x) * k + 0.5) - 0.5) / k * length(Nv.xz);
+      float dH = abs(fract((atan(Nv.y, Nv.z + 1e-7) - lkGridTilt.y) * k + 0.5) - 0.5) / k * length(Nv.yz);
       dA = min(dV, dH);
     } else {
       vec3 Nw = transpose(mat3(uView)) * N;
@@ -598,12 +629,12 @@ void main() {
       dA = min(dLat, dLon);
     }
     float dpx = dA * r / pixelWorld(P.z);
-    float h = 0.5 * uGridPx;
-    col = mix(col, uGridColor, 0.85 * (1.0 - smoothstep(h - 0.5, h + 0.5, dpx)));
+    float h = 0.5 * lkGridPx;
+    col = mix(col, lkGridCol, 0.85 * (1.0 - smoothstep(h - 0.5, h + 0.5, dpx)));
   }
 #endif
-  float ow = uOutlineWorld > 0.0 ? uOutlineWorld : uOutlinePx * pixelWorld(C.z);
-  if (ow > 0.0 && sqrt(rho2) > r - ow) col = uOutlineColor;
+  float ow = lkOutW > 0.0 ? lkOutW : lkOutPx * pixelWorld(C.z);
+  if (ow > 0.0 && sqrt(rho2) > r - ow) col = lkOutCol;
   if (vSel == 1 && uSelTint > 0.0) col = mix(col, uSelColor, uSelTint);
   col = fogMix(col, fogLinear(P.z));
   alpha *= gFogKeep;
