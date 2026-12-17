@@ -1,6 +1,65 @@
 const yesNo = (v) => (v === true ? "yes" : v === false ? "no" : "unknown");
 const seconds = (ms) => (Number.isFinite(ms) ? (ms / 1000).toFixed(3) : "?");
 const group = (n) => String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+const ms = (x) => (Number.isFinite(x) ? String(Math.round(x)) : "–");
+
+const OFFICE_TIMES = ["officeExecuteStart", "officeExecuteEnd", "hostInitializationStart", "hostInitializationEnd", "getAppContextStart", "getAppContextEnd", "createOMEnd", "officeOnReady"];
+const MARKS = [["main", "main.js"], ["viewer", "viewer made"], ["office", "Office.onReady"], ["view", "view known"], ["settings", "settings read"],
+  ["unpacked", "unpacked"], ["applied", "scene applied"], ["frame", "first scene frame"], ["canvas", "canvas shown"]];
+
+export function startupLines(t) {
+  if (!t) return ["Start-up times: –"];
+  const lines = [];
+  const kept = t.persisted ? ", a kept page shown again" : "";
+  lines.push(`Start-up times (ms since the page started; start ${t.starts ?? "?"} in this web view${t.nav?.type ? `, ${t.nav.type}` : ""}${kept}):`);
+  const n = t.nav;
+  lines.push(`  page: ${n ? `service worker ${ms(n.workerStart)}, response ${ms(n.responseStart)}, DOM ready ${ms(n.domContentLoadedEventEnd)}` : "–"}`);
+  const o = t.office && Object.entries(t.office);
+  lines.push(`  office.js: ${o && o.length ? o.map(([k, v]) => `${k} ${ms(v)}`).join(", ") : "–"}${t.officeFile ? ` (${t.officeFile})` : ""}`);
+  const m = t.marks || {};
+  const parts = [];
+  for (const [k, name] of MARKS) {
+    if (!Number.isFinite(m[k])) continue;
+    let extra = "";
+    if (k === "view" && t.view) extra = ` (${t.view})`;
+    if (k === "canvas" && t.reveal) extra = ` (${t.reveal})`;
+    parts.push({ at: m[k], text: `${name} ${ms(m[k])}${extra}` });
+  }
+  for (const w of t.warm || []) {
+    const what = w.skipped ? `skipped: ${w.skipped}` : `${w.programs != null ? `${w.programs} programs, ` : ""}${Number.isFinite(w.ms) ? `${ms(w.ms)} ms` : w.error ? `failed: ${w.error}` : "not done"}`;
+    parts.push({ at: w.from, text: `warm-up ${w.what} ${ms(w.from)}–${ms(w.to)} (${what})` });
+  }
+  parts.sort((a, b) => a.at - b.at);
+  lines.push(`  viewer: ${parts.length ? parts.map((x) => x.text).join(", ") : "–"}`);
+  return lines;
+}
+
+export function startupTimes(timing, env = globalThis, lifecycle = []) {
+  const t = { ...(timing || {}), marks: { ...(timing?.marks || {}) }, warm: (timing?.warm || []).map((w) => ({ ...w })), nav: null, office: null, officeFile: null };
+  try {
+    const e = env.performance?.getEntriesByType?.("navigation")?.[0];
+    if (e) t.nav = { type: typeof e.type === "string" ? e.type : null, workerStart: e.workerStart, responseStart: e.responseStart, domContentLoadedEventEnd: e.domContentLoadedEventEnd };
+  } catch (_) { t.nav = null; }
+  try {
+    const P = env.OSFPerformance;
+    if (P && typeof P === "object") {
+      const origin = Number(env.performance?.timeOrigin);
+      const o = {};
+      const names = new Set(OFFICE_TIMES);
+      for (const k of Object.keys(P)) if (/(Start|End|Ready)$/.test(k)) names.add(k);
+      for (const k of names) {
+        let v = P[k];
+        if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) continue;
+        if (v > 1e11) { if (!Number.isFinite(origin)) continue; v -= origin; }
+        o[k] = v;
+      }
+      t.office = Object.keys(o).length ? o : null;
+      if (typeof P.hostSpecificFileName === "string" && /^[\w.-]{1,80}$/.test(P.hostSpecificFileName)) t.officeFile = P.hostSpecificFileName;
+    }
+  } catch (_) { t.office = null; }
+  t.persisted = Array.isArray(lifecycle) && lifecycle.some((e) => e?.type === "pageshow" && e.persisted === true);
+  return t;
+}
 
 export function reportText(d) {
   const h = d.host || {};
@@ -72,6 +131,8 @@ export function reportText(d) {
   add("Slow rotation frames", q?.frames === "moving"
     ? `moving frames since ${seconds(q.at)} s (${slow.length} of the last ${(q.intervals || []).length} frame intervals over ${slowMs} ms: ${slow.map((x) => Math.round(x)).join(", ")} ms${base}${ss})`
     : q ? "still quality (the frame rate kept up)" : "–");
+  lines.push("");
+  lines.push(...startupLines(d.startup));
   const life = Array.isArray(d.lifecycle) ? d.lifecycle : [];
   lines.push("");
   lines.push(`Page events (last ${life.length}, seconds since the page started):`);
@@ -93,7 +154,9 @@ export async function collectReport({ host = null, state = null, version = null,
     vignette: state?.vignette ? { ...state.vignette } : null, vibration: state?.vib ? { ...state.vib } : null,
     labelText: state?.labelText ?? null,
     lifecycle: Array.isArray(state?.lifecycle) ? state.lifecycle.map((e) => ({ ...e })) : [],
+    startup: null,
   };
+  try { d.startup = startupTimes(state?.timing ?? null, env, d.lifecycle); } catch (_) { d.startup = null; }
   try {
     const cv = viewer?.canvas;
     const ss = viewer?.info?.supersample;

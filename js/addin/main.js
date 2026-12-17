@@ -23,13 +23,23 @@ import * as V from "./vignette.js";
 import { cleanLabel } from "./storage.js";
 import { createLabelEditor, canvasMeasure, fontCheck } from "./label_editor.js";
 
+const clock = () => (window.performance?.now ? window.performance.now() : Date.now());
+const marks = { main: clock() };
+let starts = null;
+try {
+  starts = (Number.parseInt(window.sessionStorage.getItem("bohrrito-viewer.starts") || "0", 10) || 0) + 1;
+  window.sessionStorage.setItem("bohrrito-viewer.starts", String(starts));
+} catch (_) { starts = null; }
+
 const root = document.getElementById("bv-frame");
 const canvas = document.getElementById("bv-canvas");
+root.dataset.canvas = "wait";
 let kept = null;
 try { kept = window.sessionStorage.getItem("hostInfoValue"); } catch (_) { kept = null; }
 const query = parseQuery(window.location.search, { hash: window.location.hash, stored: kept });
 
 const viewer = new Viewer(canvas, { elementsUrl: "data/elements.json", mouseMap: "standard", contextAttributes: { preserveDrawingBuffer: true } });
+marks.viewer = clock();
 viewer.overlay.setNotice(null);
 const storage = createStorage({ bytesToBase64: codec.bytesToBase64, base64ToBytes: codec.base64ToBytes, crc32: codec.crc32, maxFileBytes: codec.LIMITS.maxFileBytes });
 const offline = createOfflineCopy({ swUrl: "sw.js" });
@@ -50,7 +60,7 @@ const labelEditor = (frame, opts) => createLabelEditor(frame, {
   },
 });
 const controller = start({
-  query, detectHost, codec, storage, viewText, viewer, G, version, offline,
+  query, detectHost, codec, storage, viewText, viewer, G, version, offline, marks, starts,
   applyScene: (v, scene, { id }) => applyScene(v, scene, { id, planOf: codec.planOf, sceneMeshes: G.sceneMeshes, exportHalfHeight }),
   pick: { projectPlan, hitCp, nextPicks }, measureLabel, sheetOf, installOverlays,
   spin: { spinState, spinStep, spinHold, spinRelease, spinDelay, spinTurning, SPIN_START_MS, ROCK_DEFAULT_SPAN },

@@ -24,6 +24,7 @@ const withText = (v) => {
   return o;
 };
 const SMALL_BOX_PX = [120, 90];       // a box smaller than this (CSS px) cannot show the structure usefully
+export const REVEAL_MS = 1000;
 
 export function slowFrameMs(baseMs) {
   return Number.isFinite(baseMs) && baseMs > 0 ? Math.max(SLOW_FRAME_MS, SLOW_FACTOR * baseMs) : SLOW_FRAME_MS;
@@ -153,6 +154,7 @@ export function start(deps) {
     windowSize: 80, window: "closed", windowText: "not available", labelText: "not used yet",
     vignette: { on: false, look: "b", bg: "dark", full: null, size: TEXT_SIZE, tone: TONE, sat: SAT, box: null },
     vib: { on: true, amp: VIB_AMP, now: "none", index: null, freq: null },
+    timing: { marks: {}, warm: [], starts: Number.isFinite(deps.starts) ? deps.starts : null, view: null, reveal: null },
   };
   let popout = null;
   let floor = { width: 0, height: 0 };
@@ -184,6 +186,58 @@ export function start(deps) {
   }
   function markDirty() { dirty = true; changes++; }
 
+  for (const [k, v] of Object.entries(deps.marks || {})) if (Number.isFinite(v)) state.timing.marks[k] = round(v, 10);
+  function mark(name) {
+    if (state.timing.marks[name] != null) return;
+    state.timing.marks[name] = round(now(), 10);
+    try { globalThis.performance?.mark?.(`bohrrito:${name}`); } catch (_) { /* no marks here */ }
+  }
+  let warmedStyle;                  // the JSON of the style warmed last (null: the renderer's own)
+  function warmUp(what, style = null) {
+    if (typeof viewer?.warmUp !== "function") return;
+    const key = style ? JSON.stringify(style) : null;
+    if (key === warmedStyle) return;
+    warmedStyle = key;
+    const from = now();
+    const entry = { what, from: round(from, 10), to: null, programs: null, ms: null };
+    state.timing.warm.push(entry);
+    let p;
+    try { p = viewer.warmUp(style ? { style } : undefined); } catch (e) { entry.to = round(now(), 10); entry.error = String(e?.message ?? e).slice(0, 80); return; }
+    Promise.resolve(p).then((r) => {
+      entry.to = round(now(), 10);
+      const n = r?.programs ?? r?.compiled ?? r?.count;
+      entry.programs = Number.isFinite(n) ? n : Array.isArray(n) ? n.length : null;
+      entry.ms = Number.isFinite(r?.ms) ? round(r.ms, 10) : round(entry.to - from, 10);
+      if (r?.skipped) entry.skipped = String(r.skipped).slice(0, 80);          // no WebGL, a lost context …
+    }, () => { entry.to = round(now(), 10); });
+  }
+  let canvasShown = false;
+  function revealCanvas(how) {
+    if (canvasShown) return;
+    canvasShown = true;
+    try { ui.revealCanvas?.(); } catch (_) { /* nothing hidden */ }
+    state.timing.reveal = how;
+    mark("canvas");
+  }
+  function revealWithFrame() {
+    if (canvasShown) return;
+    let off = null, timer = null;
+    try {
+      off = viewer.onFrame?.(() => {
+        try { off?.(); } catch (_) { /* gone */ }
+        mark("frame");
+        if (timer != null) { T.clearTimeout(timer); timer = null; }
+        revealCanvas("with the first frame");
+      });
+    } catch (_) { off = null; }
+    if (typeof off !== "function") { revealCanvas("at once (no frame callback)"); return; }
+    timer = T.setTimeout(() => { timer = null; revealCanvas(`after ${REVEAL_MS} ms (no frame yet)`); }, REVEAL_MS);
+  }
+  const backgroundOf = (scene) => {
+    const b = scene?.display?.style?.background;
+    return typeof b === "string" && b ? b : "#ffffff";
+  };
+
   const say = (text, opts) => { state.message = text; ui.message(text, opts); };
   const redraw = () => { try { viewer.overlay?.requestDraw?.(); } catch (_) { /* no overlay */ } };
   const canOpen = () => !!host && !host.problem && state.view === "edit" && state.phase !== "loading" && state.phase !== "waiting";
@@ -208,6 +262,7 @@ export function start(deps) {
     phaseText = text;
     ui.setPhase(phase, { text, canOpen: canOpen(), canExample: canOpen() && phase === "empty" });
     controls();
+    if (phase === "empty" || phase === "problem") revealCanvas(phase);       // the card covers the frame
   }
   function info() {
     const h = state.handle;
@@ -244,6 +299,7 @@ export function start(deps) {
   }
   function show(scene, id, { stored = false } = {}) {
     disposeScene();
+    try { ui.setBackground?.(backgroundOf(scene)); } catch (_) { /* the style sheet's */ }
     state.handle = deps.applyScene(viewer, scene, { id });
     state.sceneId = id;
     sceneTitle = scene.title || "";
@@ -257,6 +313,7 @@ export function start(deps) {
     setPhase("scene");
     info();
     redraw();
+    revealWithFrame();
   }
   function setEmpty() {
     disposeScene();
@@ -872,6 +929,7 @@ export function start(deps) {
     savedText = deps.viewText(currentView());
     note("view-restored", { vignette: true });
     setPhase("scene");
+    revealCanvas("vignette");                  // the vignette covers the frame
     info();
     fitWordBox();
   }
@@ -1099,16 +1157,26 @@ export function start(deps) {
 
   setPhase("loading", MESSAGES.loading);
   const ready = (async () => {
-    host = await deps.detectHost({
+    const asked = deps.detectHost({
       hostInfo: !!deps.query?.hostInfo, timeoutMs: 5000,
       onWaiting: () => { if (state.phase === "loading") setPhase("waiting", MESSAGES.waiting); },
     });
+    warmUp("start");
+    host = await asked;
+    mark("office");
     state.kind = host.kind;
     state.view = host.view === "read" ? "read" : "edit";
     try { popout = deps.popout && !host.problem ? deps.popout(host, windowEvents) : null; } catch (e) { console.error("popout", e); popout = null; }
     state.windowText = popout ? "not opened yet" : `not available (${host.dialog?.reason ?? "no dialog API"})`;
     note("start", { view: state.view, kind: host.kind });
     ui.setView(state.view, host.kind);
+    try {
+      host.viewKnown?.then?.((k) => {
+        mark("view");
+        state.timing.view = `${k?.view ?? "?"} (${k?.source ?? "?"})`;
+        if (host.kind === "powerpoint") note("view-known", { view: k?.view, from: k?.source });
+      }, () => {});
+    } catch (_) { /* display only */ }
     host.onViewChanged?.((v) => {
       state.view = v === "read" ? "read" : "edit";
       note("view", { view: state.view });
@@ -1124,6 +1192,7 @@ export function start(deps) {
       return;
     }
     const r = storage.readScene(host.settings);
+    mark("settings");
     if (r.empty) {
       setEmpty();
       const path = host.kind === "browser" ? deps.query?.file : null;
@@ -1140,10 +1209,14 @@ export function start(deps) {
         let scene = null;
         try { scene = await codec.unpackScene(r.bytes); } catch (e) { setPhase("problem", storedProblemText(e), "unreadable"); info(); }
         if (scene) {
+          mark("unpacked");
+          const style = scene.display?.style;
+          if (style && typeof style === "object") warmUp("scene", style);
           show(scene, r.id, { stored: true });
           sceneBytes = r.bytes;
           restoreView();
           controls();
+          mark("applied");
         }
       }
     }

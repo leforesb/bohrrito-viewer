@@ -15,6 +15,16 @@ export const ZOOM_REPEAT_DELAY_MS = 400;   // a + / − button held down: the fi
 export const ZOOM_REPEAT_MS = 90;          // then one step every
 export const POPOUT_HIT_PX = Object.freeze([44, 40]);
 export const VIGNETTE_MENU_PX = Object.freeze([120, 90]);
+export const LOADING_CARD_MS = 1500;
+
+export function colourOrNull(v) {
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  if (/^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(t)) return t;
+  if (/^(?:rgba?|hsla?)\([0-9.,%\s/+-]{1,80}\)$/.test(t)) return t;
+  if (/^[a-zA-Z]{3,30}$/.test(t)) return t;
+  return null;
+}
 
 export function fadeOpacity(d) {
   if (!Number.isFinite(d)) return 0;
@@ -120,6 +130,8 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
   let spinMode = "turn";
   let vibInfo = null;            // the scene's vibration (setControls vib) | null
   let barVignette = false;       // the toolbar over a vignette: hidden until the round button shows it (never saved)
+  let pageBg = "";               // 1.5.2: the page's colour outside a vignette (setBackground; "": the style sheet's)
+  let loadingLong = inWindow;    // 1.5.2: the start took LOADING_CARD_MS already (the window keeps its card at once)
 
   const bar = el("div", "bv-bar");
   bar.setAttribute("role", "toolbar");
@@ -429,7 +441,7 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     root.dataset.kind = kind || "";
     const read = view === "read";
     const waiting = phase === "loading" || phase === "waiting";
-    card.hidden = phase === "scene";
+    card.hidden = phase === "scene" || (phase === "loading" && read && !loadingLong);
     cardActions.hidden = !(canOpen && (phase === "empty" || phase === "problem"));
     cOpen.disabled = !canOpen;
     cExample.hidden = phase !== "empty";
@@ -458,11 +470,11 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       root.style.background = bgc;
       doc.body.style.background = label?.bgc && /^#[0-9a-fA-F]{6}$/.test(label.bgc) ? label.bgc : vig.bg === "white" ? "#ffffff" : "#0e2439";
       doc.documentElement.style.background = doc.body.style.background;
-    } else if (vigPainted !== "off") {
-      vigPainted = "off";
-      root.style.background = "";
-      doc.body.style.background = "";
-      doc.documentElement.style.background = "";
+    } else if (vigPainted !== `off/${pageBg}`) {
+      vigPainted = `off/${pageBg}`;
+      root.style.background = pageBg;
+      doc.body.style.background = pageBg;
+      doc.documentElement.style.background = pageBg;
     }
     const big = root.clientWidth >= VIGNETTE_MENU_PX[0] && root.clientHeight >= VIGNETTE_MENU_PX[1];
     bar.hidden = waiting || (phase !== "scene" && read) || (vOn && (read || !big));
@@ -640,6 +652,17 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
       cardText.textContent = text;
       paint();
     },
+    setBackground(colour) {
+      const c = colourOrNull(colour) ?? "";
+      if (c === pageBg) return;
+      pageBg = c;
+      paint();
+    },
+    revealCanvas() {
+      if (root.dataset.canvas !== "wait") return false;
+      delete root.dataset.canvas;
+      return true;
+    },
     setView(v, k = kind) {
       const next = v === "read" ? "read" : "edit";
       if (next === "read" && view !== "read") barRead = false;    // every slide show starts clean
@@ -775,6 +798,9 @@ export function createUi(root, { canvas, createSheet = null, win = window, vigne
     labelEditor: () => editor,
     elements: { vibration: mVib, amplitude: mAmp, bar, menu, card, status, confirmBar, panel, input, corner, zoomIn, zoomOut, toggle, popout: popoutBtn, vignette: vignetteEl, labelEdit: mLabelEdit, labelPlace: mLabelPlace },
   };
+  if (!loadingLong) {
+    win.setTimeout(() => { loadingLong = true; if (phase === "loading") paint(); }, LOADING_CARD_MS);
+  }
   paint();
   return api;
 }

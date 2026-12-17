@@ -100,6 +100,7 @@ function browserHost(env) {
   const dlg = browserDialog(env, calls);
   return {
     kind: "browser", problem: null, settings: memorySettings(), view: "edit",
+    viewKnown: Promise.resolve({ view: "edit", source: "browser" }),
     dialog: dlg.info,
     openDialog: (url, opts) => dlg.open(url, opts),
     resizeOwnShape: async () => ({ ok: false, reason: "not in PowerPoint" }),
@@ -119,6 +120,7 @@ function unavailableHost(problem, detail = "") {
   const calls = emptyCalls();
   return {
     kind: "powerpoint", problem, detail, settings: null, view: "read",
+    viewKnown: Promise.resolve({ view: "read", source: "unknown" }),
     dialog: { available: false, messages: false, reason: "PowerPoint is not available" },
     openDialog: async () => { throw Object.assign(new Error("PowerPoint is not available"), { code: "missing" }); },
     resizeOwnShape: async () => ({ ok: false, reason: "PowerPoint is not available" }),
@@ -142,11 +144,15 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
   const listeners = new Set();
   const now = clockOf(env);
   const host = { kind: "powerpoint", problem: null, view: "read" };
-  let viewSource = "unknown", saveMs = null;
+  let viewSource = "unknown", saveMs = null, viewMs = null;
+  let known = null;
+  host.viewKnown = new Promise((resolve) => { known = resolve; });
+  const t0 = now();
 
   const setView = (v, source) => {
     const view = v === "read" ? "read" : "edit";
     viewSource = source;
+    if (known) { const k = known; known = null; viewMs = now() - t0; k({ view, source }); }
     if (view === host.view) return;
     host.view = view;
     for (const fn of [...listeners]) { try { fn(view); } catch (e) { console.error("view listener failed", e); } }
@@ -505,7 +511,7 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
       platform: String(d.platform ?? ready?.platform ?? O.context.platform ?? "") || null,
       version: String(d.version ?? "") || null,
       view: host.view, viewSource, sets, calls: { ...calls }, saveMs, clipboard: clip.ok,
-      readyMs, refreshAvailable: typeof raw.refreshAsync === "function", dialog: { ...host.dialog },
+      readyMs, refreshAvailable: typeof raw.refreshAsync === "function", dialog: { ...host.dialog }, viewMs,
     };
   };
 
@@ -523,17 +529,19 @@ async function officeHost(env, O, ready, viewTimeoutMs, readyMs = null) {
     setView("edit", "assumed");
   } else {
     const asked = plainCall((cb) => doc.getActiveViewAsync(cb));
-    try {
-      const v = await limited(env, asked, viewTimeoutMs, "no answer");
-      calls.activeView = `"${v}"`;
-      setView(v, "getActiveViewAsync");
-    } catch (e) {
+    calls.activeView = "asked (no answer yet)";
+    const answer = (v, late) => {
+      calls.activeView = `"${v}"${late ? " (late)" : ""}`;
+      if (late || viewSource !== "event") setView(v, "getActiveViewAsync");
+    };
+    limited(env, asked, viewTimeoutMs, "no answer").then((v) => answer(v, false), (e) => {
+      if (viewSource === "event") return;                  // the view is known from the event already
       if (errText(e) === "no answer") {
         calls.activeView = `no answer in ${Math.round(viewTimeoutMs / 1000)} s: edit view assumed`;
-        asked.then((v) => { calls.activeView = `"${v}" (late)`; setView(v, "getActiveViewAsync"); }, () => {});
+        asked.then((v) => answer(v, true), () => {});
       } else calls.activeView = `failed (${errText(e)}): edit view assumed`;
       setView("edit", "assumed");
-    }
+    });
   }
   return host;
 }

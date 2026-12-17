@@ -68,33 +68,61 @@ export function withDefines(src, defines) {
   return src.slice(0, nl + 1) + lines + "\n" + src.slice(nl + 1);
 }
 
+export function programKey(name, defines = {}) {
+  return name + "|" + JSON.stringify(defines);
+}
+
 export class ProgramCache {
   constructor(gl) {
     this.gl = gl;
     this.map = new Map();
-    this.pending = new Map(); // key → {prog, v, f, vs, fs}: compiling in the background (prewarm)
+    this.pending = new Map(); // key → {prog, v, f, vs, fs}: compiling in the background (prewarm, start)
     this.prewarm = false;
-    try { gl?.getExtension?.("KHR_parallel_shader_compile"); } catch (_) { /* optional */ }
+    this.parallel = null;
+    try { this.parallel = gl?.getExtension?.("KHR_parallel_shader_compile") || null; } catch (_) { /* optional */ }
+  }
+
+  _begin(vs, fs, defines) {
+    const gl = this.gl;
+    const vsrc = withDefines(vs, defines), fsrc = withDefines(fs, defines);
+    const sv = startCompile(gl, gl.VERTEX_SHADER, vsrc), sf = startCompile(gl, gl.FRAGMENT_SHADER, fsrc);
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sv);
+    gl.attachShader(prog, sf);
+    gl.linkProgram(prog);
+    return { prog, v: sv, f: sf, vs: vsrc, fs: fsrc };
+  }
+
+  start(name, vs, fs, defines = {}) {
+    const key = programKey(name, defines);
+    if (!this.map.has(key) && !this.pending.has(key)) this.pending.set(key, this._begin(vs, fs, defines));
+    return key;
+  }
+
+  isReady(key) {
+    if (this.map.has(key)) return true;
+    const started = this.pending.get(key), ext = this.parallel, gl = this.gl;
+    if (!started || !ext || gl.isContextLost?.()) return null;
+    const done = gl.getProgramParameter(started.prog, ext.COMPLETION_STATUS_KHR ?? 0x91B1);
+    return typeof done === "boolean" ? done : null;
+  }
+
+  flush() {
+    try { this.gl.flush(); } catch (_) { /* lost context */ }
   }
 
   get(name, vs, fs, defines = {}) {
-    const key = name + "|" + JSON.stringify(defines);
+    const key = programKey(name, defines);
     let p = this.map.get(key);
     if (p) return p;
     const gl = this.gl;
     let started = this.pending.get(key);
     if (!started) {
-      const vsrc = withDefines(vs, defines), fsrc = withDefines(fs, defines);
-      const sv = startCompile(gl, gl.VERTEX_SHADER, vsrc), sf = startCompile(gl, gl.FRAGMENT_SHADER, fsrc);
-      const prog = gl.createProgram();
-      gl.attachShader(prog, sv);
-      gl.attachShader(prog, sf);
-      gl.linkProgram(prog);
-      started = { prog, v: sv, f: sf, vs: vsrc, fs: fsrc };
       if (this.prewarm) {
-        this.pending.set(key, started);
+        this.start(name, vs, fs, defines);
         return null;
       }
+      started = this._begin(vs, fs, defines);
     }
     this.pending.delete(key);
     const prog = started.prog;

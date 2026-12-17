@@ -33,6 +33,9 @@ body {
   outline: none;
   touch-action: none;
 }
+/* 1.5.2: the slide's canvas stays hidden (still laid out, no transition) until the first frame of a scene: the
+   renderer's first, empty frame is white; the page's background (the scene's, ui.js setBackground) shows meanwhile */
+#bv-frame[data-canvas="wait"] #bv-canvas { visibility: hidden; }
 
 /* ---------------------------------------------------------------------------------------------- buttons */
 .bv-btn, .bv-chip, .bv-menu-item, .bv-icon, .bv-corner {

@@ -1,9 +1,9 @@
 "use strict";
 
 const BUILD = {
- "version": "1.5.1",
- "build": "043587980d49",
- "cache": "bohrrito-viewer-043587980d49",
+ "version": "1.5.2",
+ "build": "15e922f8d79c",
+ "cache": "bohrrito-viewer-15e922f8d79c",
  "files": [
   "README.md",
   "css/viewer.css",

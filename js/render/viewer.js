@@ -6,7 +6,7 @@ import { vdwRadius as tableRadius } from "../model/radii.js";
 import { usableCell } from "../model/cell.js";
 import { DEFAULT_STYLE, normalizeStyle, elementColor, atomRadius, parseColor, toHex, labFromRgb255, bondColorForOrder, gridTiltAngles, partLook, fusedJoints } from "./styles.js";
 import { buildBondInstances, bondDegrees, medianOf, bondStyleOf, bondInstanceStyles, meshEdges } from "./geometry.js";
-import { createContext, probeCaps, ProgramCache, createTexture, updateTexture, createBuffer, Target, TEX_WIDTH } from "./gl.js";
+import { createContext, probeCaps, ProgramCache, programKey, createTexture, updateTexture, createBuffer, Target, TEX_WIDTH } from "./gl.js";
 import { ATOM_VS, ATOM_FS } from "./shaders/atoms.js";
 import { BOND_VS, BOND_FS } from "./shaders/bonds.js";
 import { LINE_VS, LINE_FS, POINTS_VS, POINTS_FS } from "./shaders/lines.js";
@@ -67,9 +67,91 @@ function nextFrameOrTimeout(ms = 20) {
   return new Promise((resolve) => {
     let done = false;
     const fin = () => { if (!done) { done = true; resolve(); } };
-    requestAnimationFrame(fin);
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(fin);   // 1.5.2: also outside a page (tests)
     setTimeout(fin, ms);
   });
+}
+
+function progDefines(kind, defines) {
+  return kind === "wire" ? { WIRE: 1, ...defines } : defines;
+}
+
+export function warmProgramList(f = {}) {
+  const out = [], seen = new Set();
+  const add = (kind, defines = {}) => {
+    const key = programKey(kind, progDefines(kind, defines));
+    if (!seen.has(key)) { seen.add(key); out.push({ kind, defines, key }); }
+  };
+  const meshDefs = (m, base) => {
+    const d = { ...base };
+    if (m.scalars) d.SCALAR = 1;
+    if (m.volume) { d.VOLUME = 1; delete d.SCALAR; }
+    if (m.spheres) d.SPHERES = 1;
+    return d;
+  };
+  const bonds = f.bonds || { cyl: true, wire: false }, meshes = Array.isArray(f.meshes) ? f.meshes : [];
+  if (f.atoms !== false) {
+    add("atom");
+    if (bonds.wire) add("wire");
+    if (bonds.cyl) add("bond");
+    if (f.fused === "solid") add("atom", { FUSED: 1, NO_DERIV: 1 });
+  }
+  for (const m of meshes) if (m.opaque) add("mesh", meshDefs(m, {}));
+  if (f.atoms !== false && f.glass) {
+    if (f.glass.balls) add("atom", { GLASS: 1 });
+    if (f.fused === "glass") add("atom", { GLASS: 1, FUSED: 1, NO_DERIV: 1 });
+    if (f.glass.sticks) add("bond", { GLASS: 1 });
+  }
+  if (f.atoms !== false && f.vdw) {
+    add("atom", f.vdw === "bubbles" ? { VDW: 1, BUBBLE: 1 } : { VDW: 1 });
+    add("fade");
+  }
+  const clear = meshes.filter((m) => !m.opaque);
+  if (clear.length) {
+    if (f.transparency === "wboit") {
+      for (const m of clear) add("mesh", meshDefs(m, { OIT: 1 }));
+      add("oit");
+    } else if (f.transparency === "blend") {
+      for (const m of clear) add("mesh", meshDefs(m, {}));
+    } else {
+      add("copy");
+      for (const m of clear) add("mesh", meshDefs(m, { PEEL: 1 }));
+    }
+  }
+  if (f.dof) {
+    add("dofdown");
+    add("doffast");
+    add("doffast", { DOF_W: 1 });
+    add("dofcomp");
+  }
+  if (f.lines) add("line");
+  if (f.ao) { add("ao"); add("aoblur"); }
+  add("resolve");
+  return out;
+}
+
+export function warmProgramKeys(f = {}) {
+  return warmProgramList(f).map((x) => x.key);
+}
+
+const WARM_MESHES = Object.freeze([{ opaque: true }, { opaque: false }, { opaque: false, scalars: true }]);
+
+const WARM_UNITS = 16;   // texture units a warm-up draw may use (saved and restored)
+const WARM_POST = new Set(["copy", "fade", "oit", "ao", "aoblur", "resolve", "dof", "dofdown", "dofcomp", "doffast", "dofmax"]);
+function isSamplerType(gl, t) {
+  return [gl.SAMPLER_2D, gl.SAMPLER_3D, gl.SAMPLER_CUBE, gl.SAMPLER_2D_SHADOW, gl.SAMPLER_2D_ARRAY, gl.SAMPLER_2D_ARRAY_SHADOW,
+    gl.SAMPLER_CUBE_SHADOW, gl.INT_SAMPLER_2D, gl.INT_SAMPLER_3D, gl.INT_SAMPLER_CUBE, gl.INT_SAMPLER_2D_ARRAY,
+    gl.UNSIGNED_INT_SAMPLER_2D, gl.UNSIGNED_INT_SAMPLER_3D, gl.UNSIGNED_INT_SAMPLER_CUBE, gl.UNSIGNED_INT_SAMPLER_2D_ARRAY].includes(t);
+}
+
+function warmDrawState(kind, d) {
+  if (kind === "copy") return { depth: null, blend: "under" };
+  if (kind === "fade" || kind === "oit") return { depth: null, blend: "over" };
+  if (WARM_POST.has(kind)) return { depth: null, blend: null };
+  if (kind === "atom" && d.VDW && d.BUBBLE) return { depth: null, blend: "over" };
+  if (kind === "mesh" && d.OIT) return { depth: "lequal", blend: "add", mask: false };
+  if (kind === "mesh" && d.PEEL) return { depth: "less", blend: null };
+  return { depth: "lequal", blend: null };
 }
 
 const head = (a, k) => (a.length <= k ? a : a.subarray ? a.subarray(0, k) : a.slice(0, k));
@@ -308,6 +390,274 @@ export class Viewer {
       case "dofmax": return P.get("dofmax", POST_VS, DOF_MAX_FS, defines);
       default: throw new Error(kind);
     }
+  }
+
+  _warmFrame({ style = null, meshes = "auto", lines = null } = {}) {
+    const s = style ? normalizeStyle(style) : this.style;
+    const low = this._lowTier();
+    const a = s?.atom?.material || "standard", b0 = s?.bond?.material, b = !b0 || b0 === "atoms" ? a : b0;
+    const globalWire = s.representation === "wireframe";
+    const bonds = !style && this._bondPasses ? { cyl: !!this._bondPasses.cyl, wire: !!this._bondPasses.wire } : { cyl: !globalWire, wire: globalWire };
+    const glass = (a === "glass" || b === "glass") && s.shading === "lit" && !globalWire ? { balls: a === "glass", sticks: b === "glass" && bonds.cyl } : null;
+    const fz = fusedJoints(s);
+    const fused = fz && !low && bonds.cyl ? (fz === "glass" && glass?.balls && glass?.sticks ? "glass" : "solid") : null;
+    let list = [];
+    if (Array.isArray(meshes)) list = meshes;
+    else if (meshes !== false) {
+      for (const m of this.meshes.values()) {
+        if (!m.visible || !m.gpu || m.wireframe) continue;
+        list.push({ opaque: this._meshOpaque(m), scalars: !!m.gpu.hasScalars, volume: !!m.gpu.vol, spheres: !!m.gpu.spheres });
+      }
+      if (!this.meshes.size) list = WARM_MESHES;
+    }
+    const tr = s.quality?.transparency;
+    return {
+      atoms: true, bonds, glass, fused,
+      vdw: this._vdw ? this._vdw.look : null,
+      meshes: list,
+      transparency: tr === "wboit" && !this.caps?.colorBufferFloat ? "peel" : tr,
+      dof: +s.fog?.blur > 0 && !low,
+      lines: lines ?? this.lines.size > 0,
+      ao: !!s.ao?.enabled && !low,
+    };
+  }
+
+  warmProgramList(opts = {}) {
+    return warmProgramList(this._warmFrame(opts));
+  }
+
+  warmUp(opts = {}) {
+    const run = () => this._warmUp(opts).catch((e) => ({ skipped: "error: " + String(e?.message || e).split("\n")[0] }));
+    this._warmChain = (this._warmChain || Promise.resolve()).then(run, run);
+    return this._warmChain;
+  }
+
+  async _warmUp(opts) {
+    const t0 = performance.now();
+    const gl = this.gl, P = this.programs;
+    const gone = () => this._destroyed || this._lost || !this.gl || this.gl !== gl || this.programs !== P || gl.isContextLost();
+    if (!gl || !P) return { skipped: "no-webgl" };
+    if (gone()) return { skipped: "context-lost" };
+    if (this._warmCache !== P) { this._warmCache = P; this._warmDone = new Set(); }
+    const done = this._warmDone;
+    const list = this.warmProgramList(opts).filter((x) => !done.has(x.key) && !P.map.has(x.key));
+    if (!list.length) return { programs: 0, ready: 0, drew: 0, ms: performance.now() - t0, waitedMs: 0 };
+    P.prewarm = true;
+    try {
+      for (const x of list) if (!P.map.has(x.key) && !P.pending.has(x.key)) this._prog(x.kind, x.defines);
+    } finally { P.prewarm = false; }
+    P.flush();
+    const maxWait = Math.max(0, Math.min(10000, Number.isFinite(+opts.maxWaitMs) ? +opts.maxWaitMs : 3000));
+    const draw = opts.draw !== false;
+    const todo = new Set(list);
+    let R = null, drew = 0, ready = 0, waitedMs = 0;
+    try {
+      for (let i = 0; i < 300 + list.length && todo.size; i++) {
+        if (gone()) return { skipped: "context-lost" };
+        let next = null;
+        for (const x of todo) {
+          if (P.map.has(x.key)) { todo.delete(x); done.add(x.key); continue; }   // a frame took it meanwhile: warm
+          if (P.isReady(x.key) !== false) { next = x; break; }
+        }
+        if (!next) {
+          if (!todo.size || performance.now() - t0 >= maxWait) break;
+          const tw = performance.now();
+          await nextFrameOrTimeout(20);
+          waitedMs += performance.now() - tw;
+          continue;
+        }
+        todo.delete(next);
+        done.add(next.key);
+        ready++;
+        if (draw) {
+          R ??= this._warmResources();
+          if (R && this._warmStep(next, R)) drew++;
+        }
+        P.flush();
+        await yieldToEventLoop();
+      }
+    } finally {
+      if (R) this._warmFree(R);
+    }
+    if (gone()) return { skipped: "context-lost" };
+    return { programs: list.length, ready, drew, ms: performance.now() - t0, waitedMs };
+  }
+
+  _warmSave() {
+    const gl = this.gl;
+    const st = {
+      draw: gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING), read: gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),
+      viewport: gl.getParameter(gl.VIEWPORT), program: gl.getParameter(gl.CURRENT_PROGRAM),
+      vao: gl.getParameter(gl.VERTEX_ARRAY_BINDING), buf: gl.getParameter(gl.ARRAY_BUFFER_BINDING),
+      active: gl.getParameter(gl.ACTIVE_TEXTURE),
+      blend: gl.isEnabled(gl.BLEND), depth: gl.isEnabled(gl.DEPTH_TEST), cull: gl.isEnabled(gl.CULL_FACE),
+      scissor: gl.isEnabled(gl.SCISSOR_TEST), depthFunc: gl.getParameter(gl.DEPTH_FUNC),
+      depthMask: gl.getParameter(gl.DEPTH_WRITEMASK), colorMask: gl.getParameter(gl.COLOR_WRITEMASK),
+      bf: [gl.BLEND_SRC_RGB, gl.BLEND_DST_RGB, gl.BLEND_SRC_ALPHA, gl.BLEND_DST_ALPHA].map((k) => gl.getParameter(k)),
+      tex: [],
+    };
+    for (let i = 0; i < WARM_UNITS; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      st.tex.push([gl.getParameter(gl.TEXTURE_BINDING_2D), gl.getParameter(gl.TEXTURE_BINDING_3D)]);
+    }
+    gl.activeTexture(st.active);
+    return st;
+  }
+
+  _warmRestore(st) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, st.draw);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, st.read);
+    if (st.viewport) gl.viewport(st.viewport[0], st.viewport[1], st.viewport[2], st.viewport[3]);
+    gl.useProgram(st.program);
+    gl.bindVertexArray(st.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.buf);
+    for (let i = 0; i < WARM_UNITS; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, st.tex[i][0]);
+      gl.bindTexture(gl.TEXTURE_3D, st.tex[i][1]);
+    }
+    gl.activeTexture(st.active);
+    for (const [cap, on] of [[gl.BLEND, st.blend], [gl.DEPTH_TEST, st.depth], [gl.CULL_FACE, st.cull], [gl.SCISSOR_TEST, st.scissor]]) {
+      if (on) gl.enable(cap); else gl.disable(cap);
+    }
+    gl.depthFunc(st.depthFunc);
+    gl.depthMask(st.depthMask);
+    if (st.colorMask) gl.colorMask(st.colorMask[0], st.colorMask[1], st.colorMask[2], st.colorMask[3]);
+    gl.blendFuncSeparate(st.bf[0], st.bf[1], st.bf[2], st.bf[3]);
+  }
+
+  _warmResources() {
+    const gl = this.gl;
+    const st = this._warmSave();
+    const R = { target: null, tex: {}, vaos: [], bufs: [] };
+    try {
+      gl.activeTexture(gl.TEXTURE0);
+      R.target = new Target(gl, { color: [{ internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE }], depth: "texture" });
+      R.target.resize(16, 16);
+      const tex2 = (internalFormat, format, type) => createTexture(gl, { internalFormat, format, type, width: 1, height: 1 });
+      R.tex.f32 = tex2(gl.RGBA32F, gl.RGBA, gl.FLOAT);
+      R.tex.rgba8 = tex2(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+      R.tex.depth = tex2(gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT);
+      R.tex.u8 = tex2(gl.R8UI, gl.RED_INTEGER, gl.UNSIGNED_BYTE);
+      R.tex.i32 = tex2(gl.R32I, gl.RED_INTEGER, gl.INT);
+      const buf = (data, target = gl.ARRAY_BUFFER) => { const b = createBuffer(gl, data, gl.STATIC_DRAW, target); R.bufs.push(b); return b; };
+      const vao = () => { const a = gl.createVertexArray(); R.vaos.push(a); gl.bindVertexArray(a); return a; };
+      R.bondVao = vao();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._bquadBuf);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      buf(new Uint32Array(4));
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_INT, 0, 0);
+      gl.vertexAttribDivisor(1, 1);
+      buf(new Float32Array(4));
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(2, 1);
+      const tri = new Float32Array(9), idx = new Uint32Array([0, 1, 2]);
+      for (const scalars of [false, true]) {
+        const a = vao();
+        buf(tri);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+        buf(tri);
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+        if (scalars) {
+          buf(new Float32Array(3));
+          gl.enableVertexAttribArray(3);
+          gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 0, 0);
+        }
+        buf(idx, gl.ELEMENT_ARRAY_BUFFER);
+        if (scalars) R.meshVaoS = a; else R.meshVao = a;
+      }
+      gl.bindVertexArray(null);
+    } catch (e) {
+      this._warmFree(R);
+      return null;
+    } finally {
+      this._warmRestore(st);
+    }
+    return R;
+  }
+
+  _warmFree(R) {
+    const gl = this.gl;
+    if (!gl) return;   // destroyed: the context and its objects are gone
+    R.target?.destroy();
+    for (const t of Object.values(R.tex)) gl.deleteTexture(t);
+    for (const a of R.vaos) gl.deleteVertexArray(a);
+    for (const b of R.bufs) gl.deleteBuffer(b);
+  }
+
+  _warmStep(x, R) {
+    const gl = this.gl, P = this.programs;
+    let p;
+    try {
+      p = this._prog(x.kind, x.defines);
+    } catch (_) { return false; }
+    if (!p || gl.isContextLost()) return false;
+    const st = this._warmSave();
+    try {
+      R.target.bind();
+      gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.CULL_FACE);
+      gl.colorMask(true, true, true, true);
+      return this._warmDraw(p, x, R);
+    } catch (_) {
+      return false;
+    } finally {
+      this._warmRestore(st);
+    }
+  }
+
+  _warmDraw(p, x, R) {
+    const gl = this.gl, d = x.defines, kind = x.kind;
+    let draw;
+    if (kind === "atom") draw = () => { gl.bindVertexArray(this._atomVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1); };
+    else if (kind === "bond" || kind === "wire") draw = () => { gl.bindVertexArray(R.bondVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1); };
+    else if (kind === "mesh" && !d.SPHERES && !d.VOLUME) draw = () => { gl.bindVertexArray(d.SCALAR ? R.meshVaoS : R.meshVao); gl.drawElements(gl.TRIANGLES, 3, gl.UNSIGNED_INT, 0); };
+    else if (WARM_POST.has(kind)) draw = () => { gl.bindVertexArray(this._emptyVao); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+    else return false;
+    const samplers = [];
+    const n = gl.getProgramParameter(p.program, gl.ACTIVE_UNIFORMS) || 0;
+    for (let i = 0; i < n; i++) {
+      const info = gl.getActiveUniform(p.program, i);
+      if (!info) return false;
+      let tex = null;
+      if (info.type === gl.SAMPLER_2D) {
+        const nm = info.name.replace(/\[0\]$/, "");
+        tex = /Depth$/.test(nm) ? R.tex.depth : /^u(Pos|Mode|Ell|Rad|FusedNb|Cells|CellOrder)$/.test(nm) ? R.tex.f32 : R.tex.rgba8;
+      } else if (info.type === gl.UNSIGNED_INT_SAMPLER_2D) tex = R.tex.u8;
+      else if (info.type === gl.INT_SAMPLER_2D) tex = R.tex.i32;
+      else if (isSamplerType(gl, info.type)) return false;   // 3-D, cube, array and shadow samplers: not covered
+      else continue;
+      if (info.size !== 1 || samplers.length >= WARM_UNITS) return false;
+      samplers.push([gl.getUniformLocation(p.program, info.name), tex]);
+    }
+    const s = warmDrawState(kind, d);
+    gl.useProgram(p.program);
+    samplers.forEach(([loc, tex], i) => {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(loc, i);
+    });
+    if (s.depth) { gl.enable(gl.DEPTH_TEST); gl.depthFunc(s.depth === "less" ? gl.LESS : gl.LEQUAL); } else gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(!!s.depth && s.mask !== false);
+    if (!s.blend) gl.disable(gl.BLEND);
+    else {
+      gl.enable(gl.BLEND);
+      if (s.blend === "under") gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE_MINUS_DST_ALPHA, gl.ONE);
+      else if (s.blend === "add") gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE_MINUS_SRC_ALPHA);
+      else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
+    try {
+      draw();
+    } finally {
+      for (const [loc] of samplers) gl.uniform1i(loc, 0);
+    }
+    return true;
   }
 
   on(type, fn) {
