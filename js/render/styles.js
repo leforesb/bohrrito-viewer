@@ -1,15 +1,8 @@
-import { SYMBOLS, color as elemColor, covalentRadius, vdwRadius } from "../model/elements.js";
+import { SYMBOLS, color as elemColor, covalentRadius } from "../model/elements.js";
+import { CHARRY_BY_Z, RADIUS_TABLE_IDS, tableId as radiusTableId, vdwRadius as tableVdwRadius, ionicRadius, freeIons } from "../model/radii.js";
 import { currentName, FORMER_SCHEME_NAMES } from "../core/legacy_names.js";
 
-export const XYZR_VDW = [0.5,
-  1.675, 1.414, 2.799, 2.269, 2.080, 1.910, 1.798, 1.715, 1.631, 1.554, 2.797, 2.485, 2.412, 2.265, 2.139, 2.063,
-  1.981, 1.905, 3.037, 2.792, 2.597, 2.608, 2.557, 2.540, 2.468, 2.436, 2.395, 2.355, 2.342, 2.277, 2.362, 2.288,
-  2.196, 2.186, 2.087, 2.021, 3.080, 2.873, 2.794, 2.651, 2.600, 2.557, 2.522, 2.489, 2.455, 2.153, 2.395, 2.334,
-  2.453, 2.382, 2.312, 2.271, 2.225, 2.167, 3.181, 3.009, 2.909, 2.890, 2.912, 2.896, 2.880, 2.863, 2.845, 1.5,
-  2.814, 2.801, 1.5, 2.764, 2.747, 2.734, 2.728, 2.619, 2.498, 2.466, 2.436, 2.407, 2.388, 2.348, 2.254, 2.235,
-  2.362, 2.342, 2.348, 2.319, 2.304, 2.245, 3.077, 2.966, 2.886, 2.916, 2.774, 2.705, 2.767, 2.715, 2.709, 2.746,
-  2.694, 2.683, 2.672, 2.656, 2.641, 2.644, 3.080, 2.651, 2.304, 2.288, 2.271, 2.254, 2.236, 2.216, 2.217, 2.174,
-  2.186, 2.206, 2.482, 1.5, 2.508, 2.413];
+export const XYZR_VDW = [0.5, ...CHARRY_BY_Z.slice(1).map((v) => (v > 0 ? v : 1.5))];
 
 export const XYZR_CPK = ["#008080",
   "#ffffff", "#d9ffff", "#cc80ff", "#c2ff00", "#ffb5b5", "#909090", "#3050f8", "#ff0d0d", "#90e050", "#b3e3f5",
@@ -176,6 +169,8 @@ export const DEFAULT_STYLE = Object.freeze({
   atom: {
     radius: "vdw", scale: 0.22, uniform: 0.3, hydrogenScale: 1.0, minRadius: 0,
     grid: 0, gridColor: "#1a1a1a", gridWidth: 1, gridFrame: "molecule", gridTilt: 30, gridCorner: "bottom-right",
+    vdwTable: "alvarez", ionRadii: false,
+    material: "standard", glass: { type: "clear", lens: "exact", cells: "bubble" },
   },
   bond: {
     radius: 0.1,
@@ -200,6 +195,10 @@ export const DEFAULT_STYLE = Object.freeze({
     lineWidth: 2,
     gradient: { enabled: false, strength: 0.3 },
     outline: 0,
+    material: "atoms",
+    glass: { type: "atoms" },
+    joints: "plain",
+    jointSize: 0.12,
   },
   shading: "lit",
   flatDepth: "3d",
@@ -219,7 +218,7 @@ export const DEFAULT_STYLE = Object.freeze({
   ghostOpacity: 0.35,
   labels: { font: "Segoe UI, Arial, sans-serif", size: 12, color: "#000000", halo: true, bold: false },
   axes: { show: false, size: 64, position: "bottom-left" },
-  quality: { supersample: "auto", fxaa: true, lodPointsBelowPx: 1.5, transparency: "peel", peelLayers: 4 },
+  quality: { supersample: "auto", fxaa: true, lodPointsBelowPx: 1.5, transparency: "peel", peelLayers: 4, fastMotion: true },
   vectors: { color: "#1f5fd6", radius: 0.05, headScale: 1.1 },
   ellipsoids: {
     enabled: false, probability: 50, hydrogens: "fixed", hydrogenRadius: 0.1,
@@ -257,34 +256,44 @@ const PATON = {
   fog: { enabled: true, mode: "xyzrender", start: 0, strength: 1.0, color: null },
 };
 
+const HOUKMOL = {
+  name: "HOUKMOL",
+  representation: "ballstick",
+  palette: "jmol",
+  colors: { C: "#c7c7c7", H: "#f4f4f4", O: "#ff1a00" },
+  radii: { N: 0.295, O: 0.29 },
+  atom: {
+    radius: "covalent", scale: 0.405, hydrogenScale: 1.35, grid: 1, gridColor: "#141414", gridWidth: 1.5,
+    gridFrame: "view", gridTilt: 30, gridCorner: "bottom-right",
+  },
+  bond: {
+    radius: 0.085, color: "uniform", uniformColor: "#000000", split: "half", showOrders: true, gap: 0.05,
+    multipleScale: 0.4, aromatic: "axis", aromaticScale: 0.85, aromaticDashScale: 0.35,
+    dash: { aromatic: [0.6, 0.6], hbond: [0.5, 0.8], partial: [1.0, 0.8] },
+    hbondScale: 0.5, partialScale: 0.8, trim: 0, shade: 1, gloss: 0,
+  },
+  shading: "lit",
+  ambient: 0.62, diffuse: 0.54, specular: 0.3, shininess: 40,
+  lightDirection: [-0.58, 0.62, 0.55],
+  outline: { enabled: true, width: 0.015, units: "A", color: "#000000", post: false, postStrength: 1.0 },
+  fog: { enabled: true, mode: "linear", start: 0.3, strength: 0.6, color: null, blur: 0.4, blurStart: 0.3, focus: "front" },
+  ao: { enabled: false },
+  background: "#ffffff",
+};
+
+const GLASS_SCULPTURE = {
+  ...HOUKMOL,
+  name: "Glass sculpture",
+  atom: { ...HOUKMOL.atom, material: "glass", glass: { type: "clear", lens: "exact" } },
+  bond: { ...HOUKMOL.bond, material: "atoms", glass: { type: "atoms" } },
+};
+
 export const PRESETS = {
   Classic: {},
   xyzrender: { name: "xyzrender", ...XYZR_BASE },
   Paton: PATON,
-  HOUKMOL: {
-    name: "HOUKMOL",
-    representation: "ballstick",
-    palette: "jmol",
-    colors: { C: "#c7c7c7", H: "#f4f4f4", O: "#ff1a00" },
-    radii: { N: 0.295, O: 0.29 },
-    atom: {
-      radius: "covalent", scale: 0.405, hydrogenScale: 1.35, grid: 1, gridColor: "#141414", gridWidth: 1.5,
-      gridFrame: "view", gridTilt: 30, gridCorner: "bottom-right",
-    },
-    bond: {
-      radius: 0.085, color: "uniform", uniformColor: "#000000", split: "half", showOrders: true, gap: 0.05,
-      multipleScale: 0.4, aromatic: "axis", aromaticScale: 0.85, aromaticDashScale: 0.35,
-      dash: { aromatic: [0.6, 0.6], hbond: [0.5, 0.8], partial: [1.0, 0.8] },
-      hbondScale: 0.5, partialScale: 0.8, trim: 0, shade: 1, gloss: 0,
-    },
-    shading: "lit",
-    ambient: 0.62, diffuse: 0.54, specular: 0.3, shininess: 40,
-    lightDirection: [-0.58, 0.62, 0.55],
-    outline: { enabled: true, width: 0.015, units: "A", color: "#000000", post: false, postStrength: 1.0 },
-    fog: { enabled: true, mode: "linear", start: 0.3, strength: 0.6, color: null, blur: 0.4, blurStart: 0.3, focus: "front" },
-    ao: { enabled: false },
-    background: "#ffffff",
-  },
+  HOUKMOL,
+  "Glass sculpture": GLASS_SCULPTURE,
   "X-ray": {
     ...PATON,
     name: "X-ray",
@@ -406,14 +415,28 @@ export function getPreset(name) {
   return s;
 }
 
+export const MATERIALS = ["standard", "glossy", "lacquer", "glazed", "satin", "metal", "glass"];
+export const GLASS_TYPES = ["clear", "tinted", "frosted"];
+export const GLASS_LENSES = ["exact", "magnify"];
+export const GLASS_CELLS = ["bubble", "spheres"];
+const GLASS_NUMBERS = ["tint", "frost", "refraction", "rim", "ior", "body", "skin", "thick", "steps", "margin"];
+
 const ENUMS = {
   representation: ["ballstick", "spacefill", "sticks", "tube", "wireframe", "points"],
   palette: ["jmol", "xyzrender", "grayscale"],
   shading: ["lit", "xyzrender", "flat", "toon"],
   flatDepth: ["3d", "painter"],
   "atom.radius": ["covalent", "vdw", "uniform", "xyzrender"],
+  "atom.vdwTable": RADIUS_TABLE_IDS,
   "atom.gridFrame": ["molecule", "view"],
   "atom.gridCorner": ["bottom-right", "bottom-left", "top-right", "top-left"],
+  "atom.material": MATERIALS,
+  "atom.glass.type": GLASS_TYPES,
+  "atom.glass.lens": GLASS_LENSES,
+  "atom.glass.cells": GLASS_CELLS,
+  "bond.material": ["atoms", ...MATERIALS],
+  "bond.glass.type": ["atoms", ...GLASS_TYPES],
+  "bond.joints": ["plain", "fused"],
   "bond.color": ["split", "uniform", "order"],
   "bond.split": ["half", "radius"],
   "bond.aromatic": ["axis", "pair", "circle"],
@@ -472,11 +495,48 @@ export function partLook(style) {
   };
 }
 
+export function atomMaterial(style) {
+  const m = style?.atom?.material;
+  return MATERIALS.includes(m) ? m : "standard";
+}
+export function bondMaterial(style) {
+  const m = style?.bond?.material;
+  return MATERIALS.includes(m) ? m : atomMaterial(style);
+}
+export function bondGlassType(style) {
+  const t = style?.bond?.glass?.type;
+  if (GLASS_TYPES.includes(t)) return t;
+  const a = style?.atom?.glass?.type;
+  return GLASS_TYPES.includes(a) ? a : "clear";
+}
+export function usesGlass(style) {
+  return (style?.shading ?? DEFAULT_STYLE.shading) === "lit" && (atomMaterial(style) === "glass" || bondMaterial(style) === "glass");
+}
+export function fusedJoints(style) {
+  if (style?.bond?.joints !== "fused") return null;
+  if ((style.shading ?? DEFAULT_STYLE.shading) !== "lit" || (style.representation ?? DEFAULT_STYLE.representation) !== "ballstick") return null;
+  const a = atomMaterial(style) === "glass", b = bondMaterial(style) === "glass";
+  return a && b ? "glass" : !a && !b ? "solid" : null;
+}
+
 export function normalizeStyle(style) {
   const s = deepMerge(deepCopy(DEFAULT_STYLE), isObj(style) ? style : {});
+  for (const g of [s.atom.glass, s.bond.glass]) {
+    for (const k of GLASS_NUMBERS) {
+      const v = g[k];
+      if (v === undefined) continue;
+      const x = typeof v === "string" && v.trim() !== "" ? +v : v;
+      if (typeof x === "number" && Number.isFinite(x)) g[k] = x; else delete g[k];
+    }
+  }
+  if (typeof s.atom.vdwTable === "string" && !RADIUS_TABLE_IDS.includes(s.atom.vdwTable)) {
+    const t = radiusTableId(s.atom.vdwTable);
+    if (t !== "alvarez" || s.atom.vdwTable.trim().toLowerCase() === "elements") s.atom.vdwTable = t;
+  }
   for (const [path, allowed] of Object.entries(ENUMS)) {
     if (!allowed.includes(getPath(s, path))) setPath(s, path, getPath(DEFAULT_STYLE, path));
   }
+  s.atom.ionRadii = s.atom.ionRadii === true;
   for (const k of ["aromatic", "hbond", "partial"]) {
     const d = s.bond.dash?.[k];
     if (!Array.isArray(d) || d.length !== 2 || !d.every((x) => Number.isFinite(x) && x >= 0)) {
@@ -508,6 +568,10 @@ export const STYLE_SCHEMA = [
   { path: "representation", type: "enum", label: "Representation", options: ENUMS.representation },
   { path: "palette", type: "enum", label: "Element colours", options: ENUMS.palette },
   { path: "atom.radius", type: "enum", label: "Atom radius table", options: ENUMS["atom.radius"] },
+  { path: "atom.vdwTable", type: "enum", label: "Radius table", options: ENUMS["atom.vdwTable"],
+    help: "The van der Waals radii used when the atom radius table is Van der Waals radii: Alvarez 2013 (crystal contacts, the default), Bondi/Mantina (Bondi 1964 completed by Mantina 2009, H 1.10 Å), Rahm 2016 (free-atom electron density 0.001 e/bohr³: larger H and heavy halogens) or Charry & Tkatchenko 2024 (from the atomic polarizability, as xyzrender). An element a table lacks takes the Alvarez value (2.0 Å when Alvarez has none either)" },
+  { path: "atom.ionRadii", type: "boolean", label: "Free ions use ionic radii (Shannon)",
+    help: "Single atoms with no bonds that are monatomic ions (Na⁺, K⁺, Ca²⁺, Cl⁻… : the charge from the file, else group 1 → +1, group 2 → +2, F, Cl, Br, I → −1) are drawn with Shannon's effective ionic radius (coordination 6) × the atom size scale, whatever the radius table. Noble gases and neutral atoms keep their radius" },
   { path: "atom.scale", type: "number", label: "Atom size scale", min: 0, max: 5, step: 0.01 },
   { path: "atom.uniform", type: "number", label: "Uniform atom radius (Å)", min: 0, max: 5, step: 0.01 },
   { path: "atom.hydrogenScale", type: "number", label: "Hydrogen size factor", min: 0, max: 5, step: 0.05 },
@@ -521,6 +585,14 @@ export const STYLE_SCHEMA = [
   { path: "atom.gridTilt", type: "number", label: "Quadrant lines: offset (°)", min: 0, max: 75, step: 1,
     help: "0 = the lines cross at the middle of each ball; 30 (HOUKMOL) = each line half a radius off the middle, crossing toward the corner below" },
   { path: "atom.gridCorner", type: "enum", label: "Quadrant lines cross toward", options: ENUMS["atom.gridCorner"] },
+  { path: "atom.material", type: "enum", label: "Atom material", options: ENUMS["atom.material"],
+    help: "Standard, Glossy (sharper highlight), Lacquer (clear coat), Glazed (glazed ceramic), Satin (soft sheen), Metal (coloured reflections). Glass (see-through): real refraction, the scene behind is seen through each ball and stick. Drawn on the screen and in PNG exports only (SVG, PDF, EMF, the PowerPoint vector layers and command-line pictures draw solid atoms), slower on big structures, drawn solid above 400 glass balls and sticks. Lit shading only (Paton, X-ray, xyzrender and Flat: duplicate the scheme and set Shading to Lit)" },
+  { path: "atom.glass.type", type: "enum", label: "Glass type", options: ENUMS["atom.glass.type"],
+    help: "Clear glass, tinted (the element colour stronger) or frosted (milky, blurred view through)" },
+  { path: "atom.glass.lens", type: "enum", label: "Lens", options: ENUMS["atom.glass.lens"],
+    help: "Exact lens: the true refraction of a glass ball or stick. Magnifier: a simpler, faster magnifying shift. Atoms and bonds" },
+  { path: "atom.glass.cells", type: "enum", label: "Glass cells", options: ENUMS["atom.glass.cells"],
+    help: "Glass balls that overlap (Spacefill and any style whose balls touch): Bubbles = the outside stays the union of the balls and the inside has flat shared walls, as a cluster of soap bubbles; Whole spheres = every ball drawn whole through its neighbours. Balls that do not overlap look the same either way" },
   { path: "bond.radius", type: "number", label: "Bond radius (Å)", min: 0, max: 2, step: 0.005 },
   { path: "bond.color", type: "enum", label: "Bond colouring", options: ENUMS["bond.color"] },
   { path: "bond.uniformColor", type: "color", label: "Uniform bond colour" },
@@ -541,6 +613,14 @@ export const STYLE_SCHEMA = [
   { path: "bond.partialScale", type: "number", label: "Partial-bond radius factor", min: 0.05, max: 3, step: 0.05 },
   { path: "bond.shade", type: "number", label: "Bond brightness (1 = as the atoms, < 1 darker)", min: 0.2, max: 1.5, step: 0.01 },
   { path: "bond.gloss", type: "number", label: "Bond highlight (1 = as the atoms, 0 = matte)", min: 0, max: 1, step: 0.05 },
+  { path: "bond.material", type: "enum", label: "Bond material", options: ENUMS["bond.material"],
+    help: "As the atoms, or a material of their own (glass bonds on solid atoms, solid bonds on glass atoms…); the bond highlight scales the opaque ones (glass sticks keep their own). Glass (see-through): real refraction, the scene behind is seen through each stick; in Tube the joints are glass too. Drawn on the screen and in PNG exports only (SVG, PDF, EMF, the PowerPoint vector layers and command-line pictures draw solid bonds), slower on big structures, drawn solid above 400 glass balls and sticks. Lit shading only" },
+  { path: "bond.glass.type", type: "enum", label: "Bond glass type", options: ENUMS["bond.glass.type"],
+    help: "The glass of glass bonds: as the atoms' glass type, or clear, tinted or frosted. The lens is the atoms' (Atoms tab)" },
+  { path: "bond.joints", type: "enum", label: "Joints", options: ENUMS["bond.joints"],
+    help: "Plain: each stick runs into its ball. Fused (molten): each stick swells into its ball through a small rounded collar, as pieces of molten glass pressed together. Lit shading and ball and stick only; atoms and bonds both glass or both opaque (a glass / solid mix keeps plain joints). The sticks keep the bond colouring (Split: a smooth gradient instead of the hard change). Dashed bonds, atoms with more than 8 bond lines (a double bond counts 2), ellipsoids and crystals with a cell keep plain joints; plain while the view moves with the faster frames. Slower than plain joints" },
+  { path: "bond.jointSize", type: "number", label: "Joint collar (Å)", min: 0.05, max: 0.4, step: 0.01,
+    help: "Size of the rounded collar of fused joints (smaller on small atoms such as H)" },
   { path: "bond.trim", type: "number", label: "Bond trim (fraction of atom radius)", min: 0, max: 1, step: 0.05 },
   { path: "bond.lineWidth", type: "number", label: "Wireframe width (px)", min: 0.5, max: 12, step: 0.5 },
   { path: "bond.gradient.enabled", type: "boolean", label: "Shaded flat bonds" },
@@ -550,8 +630,10 @@ export const STYLE_SCHEMA = [
   { path: "flatDepth", type: "enum", label: "Flat atoms and bonds meet", options: ENUMS.flatDepth },
   { path: "ambient", type: "number", label: "Ambient", min: 0, max: 1.5, step: 0.01 },
   { path: "diffuse", type: "number", label: "Diffuse", min: 0, max: 1.5, step: 0.01 },
-  { path: "specular", type: "number", label: "Specular", min: 0, max: 1.5, step: 0.01 },
-  { path: "shininess", type: "number", label: "Shininess", min: 1, max: 256, step: 1 },
+  { path: "specular", type: "number", label: "Specular", min: 0, max: 1.5, step: 0.01,
+    help: "Highlight on the atoms and bonds (0 = matte). Lit and Toon shading only: xyzrender and Flat shading draw no highlight" },
+  { path: "shininess", type: "number", label: "Shininess", min: 1, max: 256, step: 1,
+    help: "Size of the highlight on the atoms and bonds: higher = smaller, sharper spot. Lit and Toon shading only" },
   { path: "dots.shine", type: "number", label: "Dot shine (0 = matte)", min: 0, max: 1, step: 0.05,
     help: "Highlight on the dots of the basin dots and of the Dots style of orbitals and other surfaces: 0 = matte, 0.15 = soft (default), 0.35 = as the solid surfaces" },
   { path: "gradient.enabled", type: "boolean", label: "Atom gradient (xyzrender)" },
@@ -598,6 +680,7 @@ export const STYLE_SCHEMA = [
   { path: "quality.lodPointsBelowPx", type: "number", label: "Point LOD below (px)", min: 0, max: 10, step: 0.1 },
   { path: "quality.transparency", type: "enum", label: "Transparent surfaces", options: ENUMS["quality.transparency"] },
   { path: "quality.peelLayers", type: "number", label: "Transparency layers", min: 2, max: 8, step: 1 },
+  { path: "quality.fastMotion", type: "boolean", label: "Faster frames when moving gets slow" },
   { path: "vectors.color", type: "color", label: "Arrow colour (normal-mode displacements)" },
   { path: "vectors.radius", type: "number", label: "Arrow radius (Å)", min: 0.005, max: 0.5, step: 0.005 },
   { path: "vectors.headScale", type: "number", label: "Arrow head size factor", min: 0.2, max: 4, step: 0.05 },
@@ -636,24 +719,48 @@ export function elementColor(Z, style) {
   return elemColor(Z, "jmol");
 }
 
-export function atomRadius(Z, style) {
-  const a = style?.atom ?? DEFAULT_STYLE.atom;
+function overrideRadius(Z, style) {
   const ro = style?.radii;
-  if (ro) {
-    const sym = SYMBOLS[Z] ?? "X";
-    const v = ro[sym] ?? ro[String(Z)];
-    if (v != null && +v > 0) return +v;
-  }
+  if (!ro) return null;
+  const sym = SYMBOLS[Z] ?? "X";
+  const v = ro[sym] ?? ro[String(Z)];
+  return v != null && +v > 0 ? +v : null;
+}
+
+export function atomRadius(Z, style, charge = null) {
+  const a = style?.atom ?? DEFAULT_STYLE.atom;
+  const o = overrideRadius(Z, style);
+  if (o != null) return o;
   let r;
+  const ion = charge && a.ionRadii === true && a.radius !== "uniform" ? ionicRadius(Z, charge) : null;
+  if (ion != null) return Math.max(ion * a.scale, a.minRadius || 0);
   switch (a.radius) {
     case "covalent": r = covalentRadius(Z); break;
     case "uniform": r = a.uniform; break;
     case "xyzrender": r = Z >= 0 && Z < XYZR_VDW.length ? XYZR_VDW[Z] : 1.5; break;
-    default: r = vdwRadius(Z);
+    default: r = tableVdwRadius(a.vdwTable, Z);
   }
   if (a.radius !== "uniform") r *= a.scale;
   if (Z === 1) r *= a.hydrogenScale;
   return Math.max(r, a.minRadius || 0);
+}
+
+export function freeIonRadii(structure, style) {
+  const a = style?.atom;
+  if (!structure?.n || a?.ionRadii !== true || a.radius === "uniform") return null;
+  const rep = style.representation ?? DEFAULT_STYLE.representation;
+  if (rep !== "ballstick" && rep !== "spacefill" && rep !== "points") return null;
+  const ions = freeIons(structure);
+  if (!ions.size) return null;
+  const out = new Float32Array(structure.n);
+  let any = false;
+  for (const [i, q] of ions) {
+    const Z = structure.Z[i];
+    if (overrideRadius(Z, style) != null || ionicRadius(Z, q) == null) continue;
+    out[i] = atomRadius(Z, style, q);
+    any = true;
+  }
+  return any ? out : null;
 }
 
 export function bondColorForOrder(code, style) {

@@ -1,9 +1,10 @@
 import { Camera } from "./camera.js";
 import { boundsOf, dequantizePositions, mat4Invert, toHalf } from "./math.js";
 import { volumeTexTransform, normalizeVolume } from "./geometry.js";
-import { loadElements, vdwRadius } from "../model/elements.js";
+import { loadElements } from "../model/elements.js";
+import { vdwRadius as tableRadius } from "../model/radii.js";
 import { usableCell } from "../model/cell.js";
-import { DEFAULT_STYLE, normalizeStyle, elementColor, atomRadius, parseColor, toHex, labFromRgb255, bondColorForOrder, XYZR_VDW, gridTiltAngles, partLook } from "./styles.js";
+import { DEFAULT_STYLE, normalizeStyle, elementColor, atomRadius, parseColor, toHex, labFromRgb255, bondColorForOrder, gridTiltAngles, partLook, fusedJoints } from "./styles.js";
 import { buildBondInstances, bondDegrees, medianOf, bondStyleOf, bondInstanceStyles, meshEdges } from "./geometry.js";
 import { createContext, probeCaps, ProgramCache, createTexture, updateTexture, createBuffer, Target, TEX_WIDTH } from "./gl.js";
 import { ATOM_VS, ATOM_FS } from "./shaders/atoms.js";
@@ -19,11 +20,29 @@ import { Interaction } from "./interaction.js";
 import { drawFallback2D } from "./fallback2d.js";
 import { normalizeSpheres, sphereBounds, quadBuffers, attachFallback, dropFallback, DOT_SHINE_DEFAULT } from "./dots.js";
 import { buildEllipsoids } from "./ellipsoids.js";
+import { CellCache, packCells, cellOrder, cellKey } from "./cells.js";
 import { dashUniforms } from "./dashes.js";
 import { adpOf, uisoOf, npdOf } from "../model/adp.js";
 
 const SHADING_CODE = { lit: 0, xyzrender: 1, flat: 2, toon: 3 };
+const MATERIAL_CODE = { standard: 0, lacquer: 1, glazed: 2, satin: 3, metal: 4, glossy: 5, glass: 2 };
+const GLASS_DEFAULTS = { tint: 0.6, frost: 0, refraction: 0.18, rim: 0.7, ior: 1.5, thick: 0.6, steps: 64, margin: 0.5, body: 0.15, skin: 0.25 };
+const GLASS_TYPES = { clear: {}, tinted: { tint: 2.2 }, frosted: { frost: 0.7 } };
+const GLASS_MAX_OBJECTS = 400;       // glass balls + glass sticks above this: drawn solid (one draw per glass object;
+const GLASS_MOVING_EXACT = 150;      // more glass objects than this: the "magnify" lens while moving (cheaper)
+const FUSED_MAX_LINES = 8;
+const FUSED_UNIT = 15;
+const FUSED_FROM_J = 4096;           // uFusedNb texel w: added to the code of a line seen from its end j
+const BUBBLE_GLASS_WALLS = 32;
+const BUBBLE_VDW_WALLS = 64;         // the overlay: more walls = a whole sphere (shaders/bubble.js CELL_MAX_WALLS)
+const BUBBLE_VDW_MAX = 20000;        // more visible atoms: the overlay's flat look (the cells' CPU cost)
+const CELL_UNIT = 12;
+const CELL_ORDER_UNIT = 11;
+const BUBBLE_FILM = [0.35, 0.06, 1.2, 0.035];
+const BUBBLE_BORDER = [0.25, 0.35, 0.5, 0];
+const VDW_TABLES = ["elements", "xyzrender", "alvarez", "bondi", "rahm", "charry"];
 const IDLE_MS = 180;
+const SLOW_FRAME_MS = 45;            // moving frames further apart than this (below ~22 fps) are too slow: fast motion
 const DOF_TAPS = 16;
 const DOF_FAST_DEV = 1;
 const DOF_FAST_TAPS = 32;          // … and at most this many taps per side there (shaders/post.js DOF_FAST_FS TAPS)
@@ -128,6 +147,8 @@ export class Viewer {
     this._nTransparent = 0;
     this._vib = null;
     this._vdw = null;                // van der Waals spheres overlay (setVdwSpheres)
+    this._cells = new CellCache();   // bubble cells (render/cells.js): glass atoms, vdW overlay
+    this._cellTex = {};              // their textures per kind ({tex, w, h, version}) and the overlay's order
     this._clip = [];                 // clip planes (setClipPlanes)
     this._clipBuf = new Float32Array(4 * MAX_CLIP);
     this._ell = null;                // thermal ellipsoids (_computeEllipsoids, R36)
@@ -141,6 +162,7 @@ export class Viewer {
     this._frameCbs = new Set();
     this._raf = 0;
     this._movingUntil = 0;
+    this._motion = { last: 0, slow: 0, fast: false };   // _paceMotion: adaptive fast frames while moving
     this._idleTimer = 0;
     this._boundsDirty = true;
     this._pickDirty = true;
@@ -219,6 +241,10 @@ export class Viewer {
     this._bondColorBuf = null;
     this._tex = {};
     this._texRows = 0;
+    this._fusedTex = null;       // fused joints: the line texture (_uploadFused) and its plan, uploaded again
+    this._fusedRows = 0;
+    this._fusedUploaded = 0;
+    this._cellTex = {};          // bubble cells: uploaded again
     this.info = { webgl2: true, renderer: caps.renderer, vendor: caps.vendor, software: caps.software, maxTexture: caps.maxTexture, lowTier: caps.software };
     if (caps.software && !restoring) {
       this.overlay.setNotice("Software rendering detected (no GPU acceleration): reduced quality for speed.");
@@ -235,6 +261,10 @@ export class Viewer {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
+    this._glassBondVao = null;   // glass sticks (_drawGlass), created on first use
+    this._glassFlagBuf = null;   // glass: per bond line, 1 = a glass stick (location 5 of the bond VAO, _glassItems)
+    this._glassFb = { active: false, seen: false, key: "" };   // _noteGlassFallback
+    this._glassFlagOn = false;
     this._emptyVao = gl.createVertexArray();
     this._arrowTpl = arrowTemplate(16);
     this._arrowBuf = createBuffer(gl, this._arrowTpl);
@@ -349,6 +379,7 @@ export class Viewer {
     this._ghost = s?.ghost && s.ghost.length === n ? Uint8Array.from(s.ghost) : null;
     if (this._vib && (this._vib.mode.length !== 3 * n || otherDoc)) this._vib = null;
     if (!sameAtoms) {
+      if (this._glassFb) this._glassFb.seen = false;   // a glass fallback is reported again for other atoms
       this._sel = null;
       this._hidden = null;
       this._noPick = null;
@@ -512,7 +543,8 @@ export class Viewer {
         scale: Number.isFinite(+opts.scale) && +opts.scale > 0 ? +opts.scale : 1,
         opacity: Math.min(1, Math.max(0, op)),
         color: opts.color ? parseColor(opts.color) : null,
-        table: opts.table === "xyzrender" ? "xyzrender" : "elements",
+        table: VDW_TABLES.includes(opts.table) ? opts.table : "elements",
+        look: opts.look === "bubbles" ? "bubbles" : "flat",   // missing: the former look (scenes, sessions before it)
       };
       if (this.gl) this._uploadVdwRadii();
     }
@@ -542,11 +574,8 @@ export class Viewer {
   vdwRadii() {
     const w = this._vdw;
     if (!w || !this._n) return null;
-    const Z = this.structure?.Z, out = new Float32Array(this._n), xyzr = w.table === "xyzrender";
-    for (let i = 0; i < this._n; i++) {
-      const z = Z ? Z[i] : 6;
-      out[i] = (xyzr ? XYZR_VDW[z] ?? 1.5 : vdwRadius(z)) * w.scale;
-    }
+    const Z = this.structure?.Z, out = new Float32Array(this._n);
+    for (let i = 0; i < this._n; i++) out[i] = tableRadius(w.table, Z ? Z[i] : 6) * w.scale;
     return out;
   }
 
@@ -624,6 +653,7 @@ export class Viewer {
     const src = flat(v?.mode);
     if (!v || !src || src.length < 3 * this._n || !this._n) {
       this._vib = null;
+      this._vibNow = 0;   // no stale displacement in frames drawn before the loop runs again (exports, fused joints)
     } else {
       const mode = src instanceof Float32Array ? src.slice(0, 3 * this._n) : Float32Array.from(head(src, 3 * this._n));
       const keep = this._vib && this._vib.mode.length === mode.length;
@@ -679,7 +709,7 @@ export class Viewer {
       mixed,
       bondColors: copy(this._bondColorOverride),
       bondRadii: copy(this._bondRadiusOverride),
-      vdw: w ? { scale: w.scale, opacity: w.opacity, color: w.color ? toHex(w.color) : null, table: w.table } : null,
+      vdw: w ? { scale: w.scale, opacity: w.opacity, color: w.color ? toHex(w.color) : null, table: w.table, look: w.look } : null,
       periodicBonds: this.periodicBonds === "show" ? "show" : "hide",
     };
   }
@@ -1088,12 +1118,8 @@ export class Viewer {
     if (!this._tex.rad) {
       this._tex.rad = createTexture(gl, { internalFormat: gl.R32F, format: gl.RED, type: gl.FLOAT, width: TEX_WIDTH, height: rows });
     }
-    const d = new Float32Array(TEX_WIDTH * rows), Z = this.structure?.Z;
-    const xyzr = this._vdw?.table === "xyzrender";
-    for (let i = 0; i < this._n; i++) {
-      const z = Z ? Z[i] : 6;
-      d[i] = xyzr ? XYZR_VDW[z] ?? 1.5 : vdwRadius(z);
-    }
+    const d = new Float32Array(TEX_WIDTH * rows), Z = this.structure?.Z, table = this._vdw?.table;
+    for (let i = 0; i < this._n; i++) d[i] = tableRadius(table, Z ? Z[i] : 6);
     updateTexture(gl, this._tex.rad, { format: gl.RED, type: gl.FLOAT, width: TEX_WIDTH, height: rows, data: d });
   }
 
@@ -1122,6 +1148,7 @@ export class Viewer {
     gl.bufferData(gl.ARRAY_BUFFER, this._inst.count ? this._inst.ends : new Uint32Array(4), gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, this._bondParamsBuf);
     gl.bufferData(gl.ARRAY_BUFFER, this._inst.count ? this._inst.params : new Float32Array(4), gl.STATIC_DRAW);
+    this._glassFlagsUpload(false);   // the glass stick flags of the old bond lines: off until the next frame lists them
     this._uploadBondStyles();
     this._pickDirty = true;
   }
@@ -2045,12 +2072,25 @@ export class Viewer {
     const maxT = Math.min(this.caps.maxTexture, this.caps.maxRenderbuffer, 8192);
     let ss;
     if (this._lowTier()) ss = moving && px > 1.2e6 ? 0.5 : 1; // software rendering: half resolution while moving (PERF-011)
+    else if (moving && this._fastMotion()) ss = 0.5;
     else if (q !== "auto" && Number.isFinite(+q)) ss = Math.max(1, Math.min(4, Math.round(+q)));
     else if (this._qualityTier === "high") ss = px * 4 <= 24e6 ? 2 : 1;
     else if (moving) ss = this._n < 20000 && px * 4 <= 8e6 ? 2 : 1;
     else ss = px * 4 <= 18e6 && this._n < 400000 ? 2 : 1;
     while (ss > 1 && (W * ss > maxT || H * ss > maxT)) ss--;
     return ss;
+  }
+
+  _fastMotion() {
+    return this.style.quality.fastMotion !== false && this._motion.fast;
+  }
+
+  _paceMotion(now, moving) {
+    const m = this._motion;
+    if (!moving) { m.last = 0; m.slow = 0; m.fast = false; return; }
+    if (m.last && now - m.last < IDLE_MS) m.slow = now - m.last > SLOW_FRAME_MS ? m.slow + 1 : Math.max(0, m.slow - 1);
+    if (m.slow >= 3) m.fast = true;
+    m.last = now;
   }
 
   _lod(cam, moving) {
@@ -2124,6 +2164,11 @@ export class Viewer {
     gl.uniform1i(u.uShading, SHADING_CODE[s.shading] ?? 0);
     const L = s.lightDirection, ll = Math.hypot(L[0], L[1], L[2]) || 1;
     gl.uniform3f(u.uLightDir, L[0] / ll, L[1] / ll, L[2] / ll);
+    if (u.uAtomMat || u.uBondMat) {
+      const m = this._materials(), ca = MATERIAL_CODE[m.atom] ?? 0, cb = MATERIAL_CODE[m.bond] ?? 0;
+      if (u.uAtomMat) { gl.uniform1i(u.uAtomMat, ca); gl.uniform1i(u.uJointMat, cb); }
+      if (u.uBondMat) gl.uniform1i(u.uBondMat, cb);
+    }
     gl.uniform1f(u.uAmbient, s.ambient);
     gl.uniform1f(u.uDiffuse, s.diffuse);
     gl.uniform1f(u.uSpecular, s.specular);
@@ -2157,6 +2202,8 @@ export class Viewer {
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this._tex.mode || this._dummyMode);
     gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, this._tex.col);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, this._tex.flags);
+    gl.activeTexture(gl.TEXTURE0 + FUSED_UNIT); gl.bindTexture(gl.TEXTURE_2D, this._fusedTex || this._dummyMode);
+    gl.activeTexture(gl.TEXTURE0);
   }
 
   _outlineUniforms(p) {
@@ -2167,7 +2214,7 @@ export class Viewer {
     gl.uniform3fv(u.uOutlineColor, parseColor(o.color).slice(0, 3));
   }
 
-  _drawAtoms(fp, pass, pick, haloOnly = false) {
+  _drawAtoms(fp, pass, pick, haloOnly = false, glass = 0, fused = false, bubble = false) {
     const gl = this.gl, s = this.style;
     if (!this._n) return;
     if (haloOnly && fp.points) return;
@@ -2180,11 +2227,18 @@ export class Viewer {
       gl.drawArrays(gl.POINTS, 0, this._n);
       return;
     }
-    const p = this._prog("atom", pick ? { PICK: 1 } : haloOnly ? { HALO_ONLY: 1 } : {});
+    const p = this._prog("atom", pick ? { PICK: 1 } : haloOnly ? { HALO_ONLY: 1 }
+      : fused ? (glass ? { GLASS: 1, FUSED: 1, NO_DERIV: 1 } : { FUSED: 1, NO_DERIV: 1 }) : glass ? (bubble ? { GLASS: 1, BUBBLE: 1 } : { GLASS: 1 }) : {});
     this._common(p, fp);
     const u = p.uniforms;
     const disc = s.shading === "xyzrender" ? 1 : 0;
+    if (u.uFusedNb) gl.uniform1i(u.uFusedNb, FUSED_UNIT);
+    if (u.uFused) gl.uniform1i(u.uFused, fp.fused && pass === 0 && !pick && !haloOnly && !glass && !fused ? 1 : 0);
+    if (fused) this._fusedUniforms(p, fp);
     gl.uniform1i(u.uPass, pass);
+    const gb = fp.glass ? (fp.glass.balls ? 1 : 0) | (fp.glass.joints ? 4 : 0) : 0;
+    if (u.uGlass) gl.uniform1i(u.uGlass, (pass === 0 && !pick && !haloOnly) || glass ? gb : 0);
+    if (glass) this._glassUniforms(p, fp, "atom");
     gl.uniform1i(u.uDisc, disc);
     gl.uniform1i(u.uTrueDepth, disc && s.flatDepth !== "painter" ? 1 : 0);
     const haloOn = s.selection.mode !== "tint" && s.selection.width > 0;
@@ -2213,7 +2267,588 @@ export class Viewer {
     this._ellipsoidUniforms(p, fp);
     this._lookUniforms(p);
     gl.bindVertexArray(this._atomVao);
+    if (glass || fused) return p;
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._n);
+  }
+
+  _materials() {
+    const s = this.style, a = s?.atom?.material || "standard", b = s?.bond?.material;
+    return { atom: a, bond: !b || b === "atoms" ? a : b };
+  }
+
+  _glassWanted(fused = true) {
+    const s = this.style, m = this._materials();
+    if (!(m.atom === "glass" || m.bond === "glass") || s?.shading !== "lit" || s.representation === "wireframe" || !this._n) return null;
+    const sticks = m.bond === "glass" && !!this._inst?.count && !!this._bondPasses?.cyl && !this._periodicCellMats();
+    const balls = m.atom === "glass", joints = sticks && this._hasJoints();
+    const plan = fused && balls && sticks && fusedJoints(s) === "glass" ? this._fusedPlan() : null;
+    const count = this._glassCount(balls, sticks, joints, plan?.lines || 0);
+    return { balls, sticks, joints, count, active: count > GLASS_MAX_OBJECTS, m };
+  }
+
+  _glassState(fp) {
+    let fz = this._fusedFrame(fp), w = this._glassWanted(fz === 1);
+    if (fz === 2 && w?.active) {
+      const wf = this._glassWanted(true);
+      if (wf && !wf.active) { w = wf; fz = 1; }
+    }
+    fp.fusedOn = fz === 1;
+    if (w || this._glassFb?.active) this._noteGlassFallback(!!w?.active, w?.count || 0, w?.m || this._materials());
+    if (!w || w.active || !w.count || fp.points) return null;
+    return { balls: w.balls, sticks: w.sticks, joints: w.joints };
+  }
+
+  _hasJoints() {
+    const f = this._flags, n = this._n;
+    if (!f) return false;
+    for (let i = 0; i < n; i++) if ((f[i] & 9) === 8) return true;
+    return false;
+  }
+
+  _glassBallAt(i, balls, joints, E) {
+    const f = this._flags[i];
+    if ((f & 101) || !(this._radii[i] > 0) || (E && E[i] === 1)) return false;
+    return f & 8 ? joints : balls;
+  }
+
+  _glassCount(balls, sticks, joints = false, fusedLines = 0) {
+    const n = this._n, f = this._flags, inst = this._inst;
+    const most = (balls || joints ? n : 0) + (sticks ? inst.count : 0) - fusedLines;
+    if (most <= GLASS_MAX_OBJECTS) return most;
+    const E = this._ell && this._tex.ell ? this._ell.kind : null;
+    let c = 0;
+    if (balls || joints) for (let i = 0; i < n; i++) if (this._glassBallAt(i, balls, joints, E)) c++;
+    if (sticks) {
+      const e = inst.ends;
+      for (let w = 0; w < inst.count; w++) if (!((f[e[4 * w]] | f[e[4 * w + 1]]) & 5)) c++;
+      c -= fusedLines;
+    }
+    return c;
+  }
+
+  _noteGlassFallback(active, objects, m) {
+    const key = `${m.atom}|${m.bond}`, fb = (this._glassFb ??= { active: false, seen: false, key: "" });
+    const again = active && (!fb.active || !fb.seen || fb.key !== key);
+    if (again || (!active && fb.active)) this._emit("glass-fallback", { active, objects: active ? objects : 0, max: GLASS_MAX_OBJECTS });
+    fb.active = active; fb.seen = true; fb.key = key;
+  }
+
+  get glassFallback() { return !!this._glassWanted()?.active; }
+
+  _fusedPlan() {
+    const s = this.style, n = this._n, inst = this._inst, st = this._instStyle, f = this._flags, R = this._radii;
+    const mode = fusedJoints(s), pc = this._periodicCellMats();
+    const E = this._ell && this._tex?.ell ? this._ell.kind : null;
+    const rs = this._fusedStickR();
+    const key = [mode, n, inst, st, f, R, E, rs, this._atomStyle, pc];
+    const c = this._fusedCache;
+    if (c && c.key.length === key.length && c.key.every((x, q) => x === key[q])) return c.plan;
+    const m = inst?.count || 0, e = inst?.ends, par = inst?.params;
+    const ok = new Uint8Array(n), lineFused = new Uint8Array(Math.max(m, 1)), cnt = new Uint16Array(n);
+    if (mode && !pc && f && R) {
+      for (let i = 0; i < n; i++) {
+        if (f[i] & (1 | 4 | 8 | 96)) continue;              // hidden, transparent, tube joint, part look
+        if (!(R[i] > 1.05 * rs) || (E && E[i] === 1)) continue;
+        if (this._atomStyle && this._styleIndex(i) !== 0) continue;
+        ok[i] = 1;
+      }
+      for (let w = 0; w < m; w++) {
+        const i = e[4 * w], j = e[4 * w + 1];
+        if (!ok[i] || !ok[j] || par[4 * w + 2] !== 0) continue;   // dashed kinds stay plain
+        if (st && (st.style[4 * w] !== 0 || st.style[4 * w + 1] > 0.5 || st.style[4 * w + 2] > 0.5 || st.color[4 * w + 3] > 0)) continue;
+        lineFused[w] = 1; cnt[i]++; cnt[j]++;
+      }
+      for (let w = 0; w < m; w++) {
+        if (!lineFused[w]) continue;
+        const i = e[4 * w], j = e[4 * w + 1];
+        if (cnt[i] > FUSED_MAX_LINES || cnt[j] > FUSED_MAX_LINES) lineFused[w] = 0;
+      }
+    }
+    const fallback = [];
+    for (let i = 0; i < n; i++) if (cnt[i] > FUSED_MAX_LINES) fallback.push(i);
+    const rows = Math.max(1, Math.ceil((8 * n) / TEX_WIDTH));
+    const data = new Float32Array(4 * TEX_WIDTH * rows).fill(-1);
+    const fill = new Uint8Array(n), fused = new Uint8Array(n);
+    let lines = 0;
+    for (let w = 0; w < m; w++) {
+      if (!lineFused[w]) continue;
+      lines++;
+      const i = e[4 * w], j = e[4 * w + 1], K = e[4 * w + 2], off = par[4 * w], code = (par[4 * w + 1] | 0) + 8 * (par[4 * w + 3] | 0);
+      for (const [a, b] of [[i, j], [j, i]]) {
+        const q = 4 * (8 * a + fill[a]++);
+        data[q] = b; data[q + 1] = K === 0xffffffff ? -1 : K; data[q + 2] = off; data[q + 3] = code + (a === i ? 0 : FUSED_FROM_J);
+        fused[a] = 1;
+      }
+    }
+    let count = 0;
+    for (let i = 0; i < n; i++) count += fused[i];
+    const plan = { mode, count, lines, lineFused, fused, fallback, data, rows, version: (this._fusedVersion = (this._fusedVersion || 0) + 1) };
+    this._fusedCache = { key, plan };
+    return plan;
+  }
+
+  _fusedState(fp) {
+    const mode0 = fusedJoints(this.style);
+    const info = this.info ?? {};
+    if (!mode0 || fp.points || !this._n || !this._inst?.count || !this._bondPasses?.cyl) { info.fused = null; return null; }
+    if (!(fp.fusedOn ?? this._fusedFrame(fp) === 1)) { info.fused = { mode: null, moving: !!fp.moving }; return null; }
+    const mode = mode0 === "glass" && fp.glass?.balls && fp.glass?.sticks ? "glass" : "solid";
+    const plan = this._fusedPlan();
+    if (!plan.count) { info.fused = null; return null; }
+    this._uploadFused(plan);
+    info.fused = { mode, atoms: plan.count, lines: plan.lines, fallback: plan.fallback.length };
+    return { mode, plan, objects: this._fusedObjects(fp, plan, mode) };
+  }
+
+  _fusedFrame(fp) {
+    if (fp.points || (fp.interactive && this._lowTier())) return 0;
+    return fp.moving && this._motion && this._fastMotion() ? 2 : 1;
+  }
+
+  _fusedStickR() {
+    const ebr = this._ellSized ? +this._ellOpts?.bondRadius || 0 : 0;
+    return Math.max(ebr > 0 ? ebr : +this.style?.bond?.radius || 0, 0);
+  }
+
+  _uploadFused(plan) {
+    const gl = this.gl;
+    if (!gl || this._fusedUploaded === plan.version) return;
+    gl.activeTexture(gl.TEXTURE0 + FUSED_UNIT);   // (createTexture / updateTexture bind on the active unit)
+    if (!this._fusedTex || this._fusedRows !== plan.rows) {
+      if (this._fusedTex) gl.deleteTexture(this._fusedTex);
+      this._fusedTex = createTexture(gl, { internalFormat: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, width: TEX_WIDTH, height: plan.rows });
+      this._fusedRows = plan.rows;
+    }
+    updateTexture(gl, this._fusedTex, { format: gl.RGBA, type: gl.FLOAT, width: TEX_WIDTH, height: plan.rows, data: plan.data });
+    this._fusedUploaded = plan.version;
+    gl.bindTexture(gl.TEXTURE_2D, this._fusedTex);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  _fusedFlags(plan) {
+    const m = Math.max(this._inst.count, 1);
+    const flags = this._glassFlags && this._glassFlags.length >= m ? this._glassFlags : (this._glassFlags = new Float32Array(m));
+    flags.fill(0);
+    for (let w = 0; w < this._inst.count; w++) if (plan.lineFused[w]) flags[w] = 1;
+  }
+
+  static _fusedK(k, r, rs) { return Math.max(Math.min(k, 0.5 * r, 0.8 * (r - rs)), 0.01); }
+
+  _fusedObjects(fp, plan, mode) {
+    const n = this._n, P = this._pos, R = this._radii, s = this.style, b = s.bond, v = fp.view;
+    const kv = fp.vib || 0, md = kv && this._vib ? this._vib.mode : null;
+    const vx = this._fusedVx && this._fusedVx.length >= 3 * n ? this._fusedVx : (this._fusedVx = new Float64Array(3 * n));
+    for (let i = 0; i < n; i++) {
+      let x = P[3 * i], y = P[3 * i + 1], z = P[3 * i + 2];
+      if (md) { x += kv * md[3 * i]; y += kv * md[3 * i + 1]; z += kv * md[3 * i + 2]; }
+      vx[3 * i] = v[0] * x + v[4] * y + v[8] * z + v[12];
+      vx[3 * i + 1] = v[1] * x + v[5] * y + v[9] * z + v[13];
+      vx[3 * i + 2] = v[2] * x + v[6] * y + v[10] * z + v[14];
+    }
+    const rs = this._fusedStickR(), k = Math.min(0.4, Math.max(0.05, +b.jointSize || 0.12)), gap = +b.gap || 0;
+    const sel = [1, b.multipleScale, b.hbondScale, b.partialScale, b.aromaticScale ?? 1, b.aromaticDashScale > 0 ? b.aromaticDashScale : b.multipleScale];
+    const cmode = b.color === "uniform" ? 1 : b.color === "order" ? 2 : 0;
+    const uni = parseColor((b.color === "uniform" ? fp?.look?.bondColor : null) || b.uniformColor).slice(0, 3);   // as _bondUniforms
+    const glass = mode === "glass", tint = glass ? this._glassParams("atom").tint : 0;
+    const C = this._baseColors, col = (i) => [C[4 * i] / 255, C[4 * i + 1] / 255, C[4 * i + 2] / 255];
+    const stick = (c) => {
+      if (!glass) return [c[0], c[1], c[2], 1];
+      const lum = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+      if (lum >= 0.25) return [c[0], c[1], c[2], 1];
+      const t = lum / 0.25, m = (x) => 0.32 + (x - 0.32) * t;
+      return [m(c[0]), m(c[1]), m(c[2]), Math.min(1.4 + (1 - 1.4) * t, 1.1 / Math.max(tint, 0.05))];
+    };
+    const d = plan.data, out = [];
+    for (let i = 0; i < n; i++) {
+      if (!plan.fused[i]) continue;
+      const u = new Float32Array(196);
+      const r0 = R[i], ka = Viewer._fusedK(k, r0, rs);
+      const xi = vx[3 * i], yi = vx[3 * i + 1], zi = vx[3 * i + 2];
+      let kmax = ka, fast = 1, B = r0 + 1.25 * ka, l = 0;
+      for (; l < FUSED_MAX_LINES; l++) {
+        const q = 4 * (8 * i + l);
+        if (d[q] < 0) break;
+        const cd = d[q + 3], fromJ = cd >= FUSED_FROM_J, c0 = fromJ ? cd - FUSED_FROM_J : cd;
+        const j = d[q], K = d[q + 1], offs = d[q + 2], rsel = c0 & 7, code = c0 >> 3;
+        const nx = vx[3 * j] - xi, ny = vx[3 * j + 1] - yi, nz = vx[3 * j + 2] - zi, L = Math.max(Math.hypot(nx, ny, nz), 1e-5);
+        const ux = nx / L, uy = ny / L, uz = nz / L, rj = R[j], kj = Viewer._fusedK(k, rj, rs), lr = rs * (sel[rsel] ?? 1);
+        let ox = 0, oy = 0, oz = 0;
+        if (offs !== 0) {
+          let dx = 0, dy = 0, dz = 0;
+          if (K >= 0) {
+            const wx = vx[3 * K] - xi, wy = vx[3 * K + 1] - yi, wz = vx[3 * K + 2] - zi, wu = wx * ux + wy * uy + wz * uz;
+            dx = wx - wu * ux; dy = wy - wu * uy; dz = wz - wu * uz;
+          }
+          if (Math.hypot(dx, dy, dz) < 1e-5) {
+            const sx = fromJ ? -ux : ux, sy = fromJ ? -uy : uy;
+            dx = sy; dy = -sx; dz = 0;
+            if (Math.hypot(dx, dy) < 1e-5) { dx = 1; dy = 0; }
+          }
+          const dl = Math.hypot(dx, dy, dz), f = (offs * gap) / dl;
+          ox = dx * f; oy = dy * f; oz = dz * f;
+        }
+        const ci = col(i), cj = col(j);
+        const oc = cmode === 2 ? bondColorForOrder(code || 1, s) : null;
+        const ca = stick(cmode === 1 ? uni : cmode === 2 ? oc : ci), cb = stick(cmode === 1 ? uni : cmode === 2 ? oc : cj);
+        const sp = b.split === "radius" ? r0 / Math.max(r0 + rj, 1e-6) : 0.5;
+        const e0 = (r0 + 0.5 * ka) / L, e1 = 1 - (rj + 0.5 * kj) / L;
+        u.set([nx, ny, nz, rj], 4 * l);
+        u.set([ox, oy, oz, lr], 32 + 4 * l);
+        u.set(ca, 64 + 4 * l);
+        u.set(cb, 96 + 4 * l);
+        u.set([cj[0], cj[1], cj[2], kj], 128 + 4 * l);
+        const later = !glass || (fp.ortho ? vx[3 * j + 2] <= zi : Math.hypot(vx[3 * j], vx[3 * j + 1], vx[3 * j + 2]) >= Math.hypot(xi, yi, zi));
+        u.set([sp, Math.min(sp - e0, e1 - sp), later ? 1 : 0, 0], 160 + 4 * l);
+        kmax = Math.max(kmax, kj);
+        if (r0 + 1.25 * ka + 0.02 > 0.5 * L || rj + 1.25 * kj + 0.02 > 0.5 * L) fast = 0;   // a collar across the mid-plane
+        B = Math.max(B, Math.hypot(0.5 * L, lr + Math.hypot(ox, oy, oz) + 1.25 * Math.max(ka, kj)));
+        const rc = rj + 1.25 * kj;
+        if (rc > 0.5 * L) B = Math.max(B, Math.hypot(0.5 * L, Math.sqrt(rc * rc - 0.25 * L * L)));
+      }
+      u.set([r0, ka, kmax, fast], 192);
+      out.push({ i, z: zi, d: Math.hypot(xi, yi, zi), bound: B + 0.02, n: l, u });
+    }
+    return out;
+  }
+
+  _fusedUniforms(p, fp) {
+    const gl = this.gl, u = p.uniforms, b = this.style.bond;
+    gl.uniform1f(u.uBondShade, Number.isFinite(b.shade) ? b.shade : 1);
+    gl.uniform1f(u.uBondGloss, Number.isFinite(b.gloss) ? b.gloss : 1);
+    gl.uniform1i(u.uFusedSteps, 128);
+    gl.uniform1i(u.uFusedInSteps, 64);
+  }
+
+  _fusedObject(p, o) {
+    const gl = this.gl, u = p.uniforms, a = o.u;
+    gl.uniform1i(u.uGlassOne, o.i);
+    gl.uniform1i(u.uFN, o.n);
+    gl.uniform4fv(u.uFNb, a, 0, 32);
+    gl.uniform4fv(u.uFOff, a, 32, 32);
+    gl.uniform4fv(u.uFCa, a, 64, 32);
+    gl.uniform4fv(u.uFCb, a, 96, 32);
+    gl.uniform4fv(u.uFNc, a, 128, 32);
+    if (u.uFSp) gl.uniform4fv(u.uFSp, a, 160, 32);
+    gl.uniform4fv(u.uFA, a, 192, 4);
+    gl.uniform1f(u.uFBound, o.bound);
+  }
+
+  _drawFusedSolid(fp) {
+    const gl = this.gl, objs = fp.fused.objects;
+    if (!objs.length) return;
+    const p = this._drawAtoms(fp, 0, false, false, 0, true);
+    for (const o of objs) {
+      this._fusedObject(p, o);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
+    }
+  }
+
+  _glassParams(kind = "atom") {
+    const s = this.style, a = s?.atom?.glass || {}, b = s?.bond?.glass || {};
+    const own = kind === "bond" && b.type && b.type !== "atoms";
+    const g = { ...GLASS_DEFAULTS, ...(GLASS_TYPES[own ? b.type : a.type] || {}) };
+    const num = (o) => { for (const k of Object.keys(GLASS_DEFAULTS)) if (o[k] !== null && o[k] !== "" && Number.isFinite(+o[k])) g[k] = +o[k]; };
+    if (!own) num(a);
+    if (kind === "bond") num(b);
+
+    return {
+      tint: Math.max(0, g.tint), frost: Math.max(0, Math.min(1, g.frost)), refraction: g.refraction, rim: Math.max(0, g.rim),
+      exact: a.lens !== "magnify", ior: Math.max(1.01, Math.min(3, g.ior || 1.5)),
+      thick: Math.max(0.05, g.thick), margin: Math.max(0, g.margin), steps: Math.max(4, Math.min(128, Math.round(g.steps) || 64)),
+      body: Math.max(0, Math.min(1, g.body)), skin: Math.max(0, g.skin),
+    };
+  }
+
+  _glassExact(fp) {
+    if (fp.interactive && this._lowTier()) return false;   // software rendering: the march is far too slow
+    return this._glassParams("atom").exact && !(fp.moving && (fp.glassItems?.length || 0) > GLASS_MOVING_EXACT);
+  }
+
+  _glassUniforms(p, fp, kind) {
+    const gl = this.gl, u = p.uniforms, g = this._glassParams(kind);
+    const steps = fp.fastMotion ? Math.max(4, Math.round(g.steps / 6)) : fp.moving ? Math.max(4, Math.round(g.steps / 3)) : g.steps;
+    const exact = this._glassExact(fp);
+    gl.uniform4f(u.uGlassP, g.tint, g.frost, g.refraction, g.rim);
+    gl.uniform4f(u.uGlassL, exact ? 1 : 0, g.ior, steps, g.thick);
+    gl.uniform4fv(u.uGlassBgCol, fp.glassBg ?? [1, 1, 1, 1]);
+    gl.uniform4f(u.uGlassX, fp.glassBgL ?? 1, g.body, 0, g.skin);
+    const zf = fp.dofFront ?? fp.zFront, zb = fp.dofBack ?? fp.zBack;
+    gl.uniform1f(u.uGlassReach, Math.max(4, (zf - zb) || 0) + 2);
+    gl.uniform1i(u.uGlassTaps, fp.moving || (fp.interactive && this._lowTier()) ? 6 : 12);
+    gl.uniform1i(u.uGlassBg, 13);
+    gl.uniform1i(u.uGlassDepth, 14);
+  }
+
+  _glassItems(fp, W, H) {
+    const n = this._n, p = this._pos, R = this._radii, f = this._flags, s = this.style, gs = fp.glass;
+    const mA = this._glassParams("atom").margin, mB = this._glassParams("bond").margin;
+    const E = this._ell && this._tex.ell ? this._ell.kind : null;
+    const k = fp.vib || 0, md = k && this._vib ? this._vib.mode : null;
+    const v = fp.view, P = fp.proj;
+    const vx = this._glassVx && this._glassVx.length >= 3 * n ? this._glassVx : (this._glassVx = new Float32Array(3 * n));
+    const items = [];
+    const pw = (z) => (fp.ortho ? fp.pixelScale : fp.pixelScale * Math.max(-z, 1e-4)) / fp.pxRatio;   // Å per target px
+    const halo = (s.selection.mode !== "tint" && s.selection.width > 0 ? s.selection.width + 6 : 0) * fp.pxRatio + 2;
+    const px = (x, y, z) => {
+      const cx = P[0] * x + P[4] * y + P[8] * z + P[12], cy = P[1] * x + P[5] * y + P[9] * z + P[13];
+      const cw = P[3] * x + P[7] * y + P[11] * z + P[15] || 1e-9;
+      return [(cx / cw * 0.5 + 0.5) * W, (cy / cw * 0.5 + 0.5) * H];
+    };
+    const fz = fp.fused?.mode === "glass" ? fp.fused.plan : null;
+    for (let i = 0; i < n; i++) {
+      let x = p[3 * i], y = p[3 * i + 1], z = p[3 * i + 2];
+      if (md) { x += k * md[3 * i]; y += k * md[3 * i + 1]; z += k * md[3 * i + 2]; }
+      const X = v[0] * x + v[4] * y + v[8] * z + v[12], Y = v[1] * x + v[5] * y + v[9] * z + v[13], Z = v[2] * x + v[6] * y + v[10] * z + v[14];
+      vx[3 * i] = X; vx[3 * i + 1] = Y; vx[3 * i + 2] = Z;
+    }
+    const fb = fz ? new Float32Array(n) : null, fobj = fz ? new Array(n) : null;
+    if (fz) for (const o of fp.fused.objects) { fb[o.i] = o.bound; fobj[o.i] = o; }
+    for (let i = 0; i < n; i++) {
+      if (!this._glassBallAt(i, gs.balls, gs.joints, E)) continue;
+      const X = vx[3 * i], Y = vx[3 * i + 1], Z = vx[3 * i + 2];
+      const fused = !!(fb && fb[i] > 0), rb = fused ? fb[i] : R[i];
+      const [sx, sy] = px(X, Y, Z), q = pw(Z + (fused ? Math.min(rb, -Z - 1e-3) : 0)), rp = rb / q + halo, fo = rp + mA / q;
+      const it = { bond: false, i, z: Z, rect: [sx - rp, sy - rp, sx + rp, sy + rp], foot: [sx - fo, sy - fo, sx + fo, sy + fo] };
+      if (fused) it.fused = fobj[i];
+      items.push(it);
+    }
+    const inst = this._inst, st = this._instStyle?.style;
+    const flags = this._glassFlags && this._glassFlags.length >= Math.max(inst.count, 1) ? this._glassFlags
+      : (this._glassFlags = new Float32Array(Math.max(inst.count, 1)));
+    flags.fill(0);
+    if (gs.sticks) {
+      const e = inst.ends, rb = Math.max(+s.bond.radius || 0, 0.05);
+      for (let w = 0; w < inst.count; w++) {
+        const i = e[4 * w], j = e[4 * w + 1];
+        if (fz && fz.lineFused[w]) { flags[w] = 1; continue; }   // a fused line: part of its atoms' objects
+        if ((f[i] | f[j]) & 5) continue;
+        if (st && (st[4 * w] < -0.5 || st[4 * w + 2] > 0.5)) continue;
+        const zi = vx[3 * i + 2], zj = vx[3 * j + 2];
+        const [ax, ay] = px(vx[3 * i], vx[3 * i + 1], zi), [bx, by] = px(vx[3 * j], vx[3 * j + 1], zj);
+        const q = pw(Math.max(zi, zj)), rp = (rb + (st && st[4 * w] > 0 ? st[4 * w] : 0) + 0.3) / q + 2, fo = rp + mB / q;
+        const x0 = Math.min(ax, bx), x1 = Math.max(ax, bx), y0 = Math.min(ay, by), y1 = Math.max(ay, by);
+        items.push({ bond: true, i: w, z: 0.5 * (zi + zj), rect: [x0 - rp, y0 - rp, x1 + rp, y1 + rp], foot: [x0 - fo, y0 - fo, x1 + fo, y1 + fo] });
+        flags[w] = 1;
+      }
+    }
+    const bub = this._bubbleGlass(fp, items);
+    if ((fz || bub) && !fp.ortho) {
+      const pk = bub ? bub.key : null;
+      const da = (i) => (pk && pk.has(i) ? pk.get(i) : Math.hypot(vx[3 * i], vx[3 * i + 1], vx[3 * i + 2]));
+      const dist = (it) => {
+        if (!it.bond) return da(it.i);
+        const a = 3 * e2[4 * it.i], b = 3 * e2[4 * it.i + 1];
+        const dm = 0.5 * Math.hypot(vx[a] + vx[b], vx[a + 1] + vx[b + 1], vx[a + 2] + vx[b + 2]);
+        const d0 = da(e2[4 * it.i]), d1 = da(e2[4 * it.i + 1]), lo = Math.min(d0, d1), hi = Math.max(d0, d1);
+        return hi - lo > 2e-4 ? Math.min(Math.max(dm, lo + 1e-4), hi - 1e-4) : dm;
+      };
+      const e2 = inst.ends;
+      for (const it of items) it.d = dist(it);
+      items.sort((a, b) => b.d - a.d);
+    } else items.sort((a, b) => a.z - b.z);
+    return items;
+  }
+
+  _bubbleGlass(fp, items) {
+    fp.bubble = null;
+    if (this.info) this.info.bubble = null;
+    const s = this.style;
+    if (s?.atom?.glass?.cells === "spheres" || !fp.glass?.balls) return null;
+    const f = this._flags, atoms = [];
+    for (const it of items) if (!it.bond && !it.fused && !(f[it.i] & 8)) atoms.push(it.i);
+    if (atoms.length < 2) return null;
+    const n = this._n, k = fp.vib || 0, md = k && this._vib ? this._vib.mode : null;
+    let pos = this._pos;
+    if (md) {
+      pos = this._bubblePos && this._bubblePos.length >= 3 * n ? this._bubblePos : (this._bubblePos = new Float32Array(3 * n));
+      for (let q = 0; q < 3 * n; q++) pos[q] = this._pos[q] + k * md[q];
+    }
+    const R = this._radii;
+    const cells = (this._cells ??= new CellCache()).get("glass", pos, R, atoms, { maxWalls: BUBBLE_GLASS_WALLS });
+    let walls = false;
+    for (let r = 0; r < cells.m && !walls; r++) if (cells.walls[r].length) walls = true;
+    if (!walls) return null;
+    const key = new Map(), keep = [];
+    for (const it of items) {
+      const r = it.bond || it.fused ? undefined : cells.row.get(it.i);
+      if (r !== undefined && cells.empty[r]) continue;
+      if (r !== undefined && cells.walls[r].length) {
+        it.cell = r;
+        const i = it.i;
+        key.set(i, cellKey(fp.view, false, pos[3 * i], pos[3 * i + 1], pos[3 * i + 2], R[i]));
+      }
+      keep.push(it);
+    }
+    items.length = 0;
+    items.push(...keep);
+    if (this.info) this.info.bubble = { cells: cells.m, walls: cells.stats.wallsPerCell, maxWalls: cells.stats.maxWalls, whole: cells.stats.whole, ms: +(cells.ms || 0).toFixed(2) };
+    fp.bubble = { cells, pos, R, key };
+    return fp.bubble;
+  }
+
+  _uploadCells(kind, cells, pos, R) {
+    const gl = this.gl;
+    let c = this._cellTex[kind];
+    gl.activeTexture(gl.TEXTURE0 + CELL_UNIT);
+    if (!c || c.version !== cells.version || c.pos !== pos) {
+      const pk = packCells(cells, pos, R);
+      if (!c || c.w !== pk.width || c.h !== pk.height) {
+        if (c?.tex) gl.deleteTexture(c.tex);
+        c = this._cellTex[kind] = { tex: createTexture(gl, { internalFormat: gl.RGBA32F, format: gl.RGBA, type: gl.FLOAT, width: pk.width, height: pk.height }), w: pk.width, h: pk.height };
+      }
+      updateTexture(gl, c.tex, { format: gl.RGBA, type: gl.FLOAT, width: pk.width, height: pk.height, data: pk.data });
+      c.version = cells.version; c.pos = pos;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, c.tex);
+    gl.activeTexture(gl.TEXTURE0);
+    return c;
+  }
+
+  _glassFlagsUpload(on) {
+    const gl = this.gl;
+    if (!this._bondVao || (!on && !this._glassFlagOn)) return;
+    gl.bindVertexArray(this._bondVao);
+    if (on) {
+      this._glassFlagBuf ??= gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._glassFlagBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, this._glassFlags, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(5);
+      gl.vertexAttribPointer(5, 1, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(5, 1);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    } else gl.disableVertexAttribArray(5);
+    gl.bindVertexArray(null);
+    this._glassFlagOn = on;
+  }
+
+  static _glassBatches(items, W, H) {
+    const C = 32, gw = Math.max(1, Math.ceil(W / C)), gh = Math.max(1, Math.ceil(H / C));
+    const cells = new Array(gw * gh);
+    const hit = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    const span = (r) => [Math.max(0, Math.floor(r[0] / C)), Math.max(0, Math.floor(r[1] / C)),
+      Math.min(gw - 1, Math.floor(r[2] / C)), Math.min(gh - 1, Math.floor(r[3] / C))];
+    const out = [];
+    for (const it of items) {
+      let lv = 0;
+      const [x0, y0, x1, y1] = span(it.foot);
+      for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+          const c = cells[y * gw + x];
+          if (c) for (const o of c) if (o.level >= lv && hit(o.rect, it.foot)) lv = o.level + 1;
+        }
+      }
+      it.level = lv;
+      const [a0, b0, a1, b1] = span(it.rect);
+      for (let y = b0; y <= b1; y++) for (let x = a0; x <= a1; x++) (cells[y * gw + x] ??= []).push(it);
+      const b = out[lv] ??= { items: [], copy: it.foot.slice() }, c = b.copy, f = it.foot;
+      b.items.push(it);
+      c[0] = Math.min(c[0], f[0]); c[1] = Math.min(c[1], f[1]); c[2] = Math.max(c[2], f[2]); c[3] = Math.max(c[3], f[3]);
+    }
+    const clip = (c) => [Math.max(0, Math.floor(c[0])), Math.max(0, Math.floor(c[1])), Math.min(W, Math.ceil(c[2])), Math.min(H, Math.ceil(c[3]))];
+    const area = (c) => Math.max(0, c[2] - c[0]) * Math.max(0, c[3] - c[1]);
+    for (const b of out) {
+      const u = clip(b.copy), parts = b.items.map((it) => clip(it.foot));
+      b.copies = parts.reduce((s, c) => s + area(c), 0) < 0.5 * area(u) ? parts : [u];
+    }
+    return out;
+  }
+
+  _drawGlass(scene, aux, fp) {
+    const gl = this.gl, W = scene.width, H = scene.height;
+    const items = fp.glassItems;
+    this.info.glass = { objects: items.length, batches: 0 };
+    if (!items.length) return;
+    const batches = Viewer._glassBatches(items, W, H);
+    this.info.glass.batches = batches.length;
+    aux.glassSnap ??= new Target(gl, { color: [{ internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE, filter: gl.LINEAR }], depth: "texture" });
+    const T = aux.glassSnap;
+    T.resize(W, H);
+    const snap = (c) => {
+      if (c[2] <= c[0] || c[3] <= c[1]) return;
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, scene.fb);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, T.fb);
+      gl.blitFramebuffer(c[0], c[1], c[2], c[3], c[0], c[1], c[2], c[3], gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      scene.bind();
+    };
+    gl.depthMask(true);
+    gl.activeTexture(gl.TEXTURE13); gl.bindTexture(gl.TEXTURE_2D, T.textures[0]);
+    gl.activeTexture(gl.TEXTURE14); gl.bindTexture(gl.TEXTURE_2D, T.depthTexture);
+    snap([0, 0, W, H]);
+    this._bindAtomTextures();
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.BLEND);
+    const pa = items.some((it) => !it.bond && !it.fused && it.cell === undefined) ? this._drawAtoms(fp, 0, false, false, true) : null;
+    const bub = fp.bubble;
+    let pc = null;
+    if (bub && items.some((it) => it.cell !== undefined)) {
+      this._uploadCells("glass", bub.cells, bub.pos, bub.R);
+      pc = this._drawAtoms(fp, 0, false, false, true, false, true);
+      const u = pc.uniforms;
+      gl.uniform1i(u.uCells, CELL_UNIT);
+      gl.uniform1i(u.uCellRows, bub.cells.m);
+      gl.uniform4fv(u.uFilm, BUBBLE_FILM);
+      gl.uniform4fv(u.uBorder, BUBBLE_BORDER);
+    }
+    const pf = items.some((it) => it.fused) ? this._drawAtoms(fp, 0, false, false, true, true) : null;   // fused joints
+    const pb = items.some((it) => it.bond) ? this._drawBonds(fp, 0, false, true) : null;
+    let vao = null;
+    if (pb) {
+      if (!this._glassBondVao) {
+        this._glassBondVao = gl.createVertexArray();
+        gl.bindVertexArray(this._glassBondVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this._bquadBuf);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        for (const a of [1, 2]) { gl.enableVertexAttribArray(a); gl.vertexAttribDivisor(a, 1); }
+        for (const a of [3, 4]) gl.vertexAttribDivisor(a, 1);
+      }
+      vao = this._glassBondVao;
+      gl.bindVertexArray(vao);
+      for (const a of [3, 4]) if (this._instStyle) gl.enableVertexAttribArray(a); else gl.disableVertexAttribArray(a);
+    }
+    const st = this._instStyle;
+    let cur = null;
+    batches.forEach((b, k) => {
+      if (k > 0) for (const c of b.copies) snap(c);
+
+      for (const it of b.items) {
+        if (it.bond && !pb) continue;
+        if (it.fused) {
+          if (cur !== pf) { gl.useProgram(pf.program); gl.bindVertexArray(this._atomVao); cur = pf; }
+          this._fusedObject(pf, it.fused);
+        } else if (it.cell !== undefined) {
+          if (cur !== pc) { gl.useProgram(pc.program); gl.bindVertexArray(this._atomVao); cur = pc; }
+          gl.uniform1i(pc.uniforms.uGlassOne, it.i);
+          gl.uniform1i(pc.uniforms.uCellRow, it.cell);
+        } else if (!it.bond) {
+          if (cur !== pa) { gl.useProgram(pa.program); gl.bindVertexArray(this._atomVao); cur = pa; }
+          gl.uniform1i(pa.uniforms.uGlassOne, it.i);
+        } else {
+          if (cur !== pb) { gl.useProgram(pb.program); gl.bindVertexArray(vao); cur = pb; }
+          const w = it.i;
+          gl.bindBuffer(gl.ARRAY_BUFFER, this._bondEndsBuf);
+          gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_INT, 0, 16 * w);
+          gl.bindBuffer(gl.ARRAY_BUFFER, this._bondParamsBuf);
+          gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 0, 16 * w);
+          if (st) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, this._bondStyleBuf);
+            gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 0, 16 * w);
+            gl.bindBuffer(gl.ARRAY_BUFFER, this._bondColorBuf);
+            gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 0, 4 * w);
+          }
+        }
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
+      }
+    });
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE14); gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.activeTexture(gl.TEXTURE13); gl.bindTexture(gl.TEXTURE_2D, null);
+    if (pc) { gl.activeTexture(gl.TEXTURE0 + CELL_UNIT); gl.bindTexture(gl.TEXTURE_2D, null); }
+    gl.activeTexture(gl.TEXTURE0);
   }
 
   _bondUniforms(p, fp) {
@@ -2278,13 +2913,13 @@ export class Viewer {
     this.requestRender();
   }
 
-  _drawBonds(fp, pass, pick) {
+  _drawBonds(fp, pass, pick, glass = false) {
     const gl = this.gl, s = this.style;
     if (!this._inst.count || (fp.points && !fp.lodLines)) return;
     const globalWire = s.representation === "wireframe" || fp.lodLines ? 1 : 0;
     const passes = fp.lodLines ? { wire: true, cyl: !!this._instStyle && this._bondPasses.cyl } : this._bondPasses;
     if (!this._instStyle) { gl.vertexAttrib4f(3, 0, 0, 0, 0); gl.vertexAttrib4f(4, 0, 0, 0, 0); }
-    if (passes.wire) {
+    if (passes.wire && !glass) {
       const p = this._prog("wire", pick ? { PICK: 1 } : {});
       this._common(p, fp);
       const u = p.uniforms;
@@ -2305,16 +2940,23 @@ export class Viewer {
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._inst.count);
     }
     if (passes.cyl) {
-      const p = this._prog("bond", pick ? { PICK: 1 } : {});
+      const p = this._prog("bond", pick ? { PICK: 1 } : glass ? { GLASS: 1 } : {});
       this._common(p, fp);
       const u = p.uniforms;
       this._bondUniforms(p, fp);
+      if (u.uGlass) gl.uniform1i(u.uGlass, !pick ? (fp.glass ? (fp.glass.balls ? 1 : 0) | (fp.glass.sticks ? 2 : 0) | (fp.glass.joints ? 4 : 0) : 0) | (fp.fused ? 2 : 0) : 0);
+      if (glass) {
+        this._glassUniforms(p, fp, "bond");
+        if (u.uFusedNb) gl.uniform1i(u.uFusedNb, FUSED_UNIT);
+        if (u.uFusedTrim) gl.uniform1f(u.uFusedTrim, fp.fused?.mode === "glass" ? Math.min(0.4, Math.max(0.05, +s.bond.jointSize || 0.12)) : 0);
+      }
       gl.uniform1i(u.uPass, pass);
       gl.uniform1i(u.uFlat, s.shading === "xyzrender" ? 1 : 0);
       gl.uniform1i(u.uTrueDepth, s.shading === "xyzrender" && s.flatDepth !== "painter" ? 1 : 0);
       gl.uniform1i(u.uGlobalWire, globalWire);
       this._outlineUniforms(p);
       this._ellipsoidUniforms(p, fp);
+      if (glass) return p;
       gl.bindVertexArray(this._bondVao);
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._inst.count);
       if (this.periodicBonds === "show" && this._periodicCellMats()) {
@@ -2527,10 +3169,25 @@ export class Viewer {
     gl.disable(gl.BLEND);
     gl.disable(gl.CULL_FACE);
     this._bindAtomTextures();
+    fp.glass = this._glassState(fp);   // see-through glass balls / sticks: out of the opaque pass, drawn after it
+    fp.fused = this._fusedState(fp);   // fused joints: their atoms and lines out of the opaque pass (shaders/fused.js)
+    if (fp.glass) {
+      fp.glassBg = transparentBg ? [0, 0, 0, 0] : [bg[0], bg[1], bg[2], 1];
+      fp.glassBgL = Math.max(0, Math.min(1, 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2]));
+      fp.glassItems = this._glassItems(fp, scene.width, scene.height);   // before the opaque pass: its stick flags
+      this._glassFlagsUpload(fp.glass.sticks || !!fp.fused);
+    } else {
+      if (this.info?.glass) this.info.glass = null;
+      if (fp.fused) this._fusedFlags(fp.fused.plan);
+      this._glassFlagsUpload(!!fp.fused);
+      if (aux.glassSnap) { aux.glassSnap.destroy(); aux.glassSnap = null; }   // the snapshot target, freed with glass off
+    }
     this._drawAtoms(fp, 0, false);
     this._drawBonds(fp, 0, false);
+    if (fp.fused?.mode === "solid") this._drawFusedSolid(fp);   // solid fused joints
     this._drawMeshes(fp, "opaque", false);
     this._drawVectors(fp, false);
+    if (fp.glass) this._drawGlass(scene, aux, fp);
     if (this._nTransparent) this._drawTransparentAtoms(scene, aux, fp);
     if (this._vdw && this._n && this._tex.rad) this._drawVdw(scene, aux, fp);
     if (this._hasTransparentMeshes()) {
@@ -2818,18 +3475,31 @@ export class Viewer {
     aux.vdw ??= new Target(gl, { color: [{ internalFormat: gl.RGBA8, format: gl.RGBA, type: gl.UNSIGNED_BYTE }], depth: "texture" });
     const T = aux.vdw;
     T.resize(scene.width, scene.height);
+    const bub = v.look === "bubbles" ? this._vdwCells(fp) : null;
     T.bind();
     gl.clearColor(0, 0, 0, 0);
     gl.clearDepth(1);
     gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
-    gl.disable(gl.BLEND);
+    if (bub) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.disable(gl.BLEND);
+    }
     this._bindAtomTextures();
     gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, this._tex.rad);
     gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, scene.depthTexture);
-    const p = this._prog("atom", { VDW: 1 });
+    if (bub) {
+      this._uploadCells("vdw", bub.cells, bub.pos, bub.R);
+      gl.activeTexture(gl.TEXTURE0 + CELL_ORDER_UNIT); gl.bindTexture(gl.TEXTURE_2D, bub.order);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    const p = this._prog("atom", bub ? { VDW: 1, BUBBLE: 1 } : { VDW: 1 });
     this._common(p, fp);
     this._clipUniforms(p, "vdw", fp);
     const u = p.uniforms;
@@ -2848,7 +3518,16 @@ export class Viewer {
     gl.uniform4fv(u.uVdwColor, v.color ? [v.color[0], v.color[1], v.color[2], 1] : [0, 0, 0, 0]);
     gl.uniform1i(u.uOpaqueDepth, 6);
     gl.bindVertexArray(this._atomVao);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._n);
+    if (bub) {
+      gl.uniform1i(u.uCells, CELL_UNIT);
+      gl.uniform1i(u.uCellOrder, CELL_ORDER_UNIT);
+      gl.uniform1i(u.uCellRows, bub.cells.m);
+      gl.uniform4f(u.uVdwLook, v.opacity, BUBBLE_FILM[3], BUBBLE_FILM[2], 0);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, bub.cells.m);
+      gl.activeTexture(gl.TEXTURE0 + CELL_ORDER_UNIT); gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0 + CELL_UNIT); gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE0);
+    } else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this._n);
     scene.bind();
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
@@ -2856,13 +3535,52 @@ export class Viewer {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const f = this._prog("fade");
     gl.useProgram(f.program);
-    gl.uniform1f(f.uniforms.uOpacity, v.opacity);
+    gl.uniform1f(f.uniforms.uOpacity, bub ? 1 : v.opacity);
     this._fullscreen(f, 4, T.textures[0]);
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     this._bindAtomTextures();
+  }
+
+  _vdwCells(fp) {
+    const gl = this.gl, v = this._vdw, n = this._n, f = this._flags, Z = this.structure?.Z;
+    if (n > BUBBLE_VDW_MAX) return null;
+    const rk = `${v.table}|${v.scale}|${n}|${Z ? Z.length : 0}`;
+    if (this._vdwR?.key !== rk || this._vdwR.Z !== Z) {
+      const R = new Float32Array(n);
+      for (let i = 0; i < n; i++) R[i] = tableRadius(v.table, Z ? Z[i] : 6) * v.scale;
+      this._vdwR = { key: rk, Z, R };
+    }
+    const R = this._vdwR.R, atoms = [];
+    for (let i = 0; i < n; i++) if (!(f[i] & 1) && R[i] > 0) atoms.push(i);
+    if (!atoms.length) return null;
+    const k = fp.vib || 0, md = k && this._vib ? this._vib.mode : null;
+    let pos = this._pos;
+    if (md) {
+      pos = this._vdwPos && this._vdwPos.length >= 3 * n ? this._vdwPos : (this._vdwPos = new Float32Array(3 * n));
+      for (let q = 0; q < 3 * n; q++) pos[q] = this._pos[q] + k * md[q];
+    }
+    const cells = (this._cells ??= new CellCache()).get("vdw", pos, R, atoms, { maxWalls: BUBBLE_VDW_WALLS });
+    const mt = this.caps?.maxTexture || 4096;
+    if (2 + 2 * cells.maxWalls > mt || cells.m > mt) return null;
+    const ord = cellOrder(cells, pos, R, fp.view, !!fp.ortho, this._vdwOrd);
+    this._vdwOrd = ord;
+    const rows = Math.max(1, Math.ceil(cells.m / TEX_WIDTH));
+    let o = this._cellTex.order;
+    gl.activeTexture(gl.TEXTURE0 + CELL_ORDER_UNIT);
+    if (!o || o.h !== rows) {
+      if (o?.tex) gl.deleteTexture(o.tex);
+      o = this._cellTex.order = { tex: createTexture(gl, { internalFormat: gl.R32F, format: gl.RED, type: gl.FLOAT, width: TEX_WIDTH, height: rows }), h: rows };
+      o.buf = new Float32Array(TEX_WIDTH * rows);
+    }
+    o.buf.fill(0);
+    o.buf.set(ord.subarray(0, cells.m));
+    updateTexture(gl, o.tex, { format: gl.RED, type: gl.FLOAT, width: TEX_WIDTH, height: rows, data: o.buf });
+    gl.activeTexture(gl.TEXTURE0);
+    if (this.info) this.info.vdwBubble = { cells: cells.m, walls: cells.stats.wallsPerCell, maxWalls: cells.stats.maxWalls, ms: +(cells.ms || 0).toFixed(2) };
+    return { cells, pos, R, order: o.tex };
   }
 
   _fullscreen(prog, unit, tex) {
@@ -2888,7 +3606,8 @@ export class Viewer {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     const copy = this._prog("copy");
-    const layers = fp.layer?.peelLayers || Math.max(1, Math.min(8, Math.round(this.style.quality.peelLayers) || 4));
+    let layers = fp.layer?.peelLayers || Math.max(1, Math.min(8, Math.round(this.style.quality.peelLayers) || 4));
+    if (!fp.layer && fp.fastMotion) layers = Math.min(layers, 2);
     const defs = fp.layer?.surfFront ? { PEEL: 1, LAYER_HL: 1 } : { PEEL: 1 };
     for (let k = 0; k < layers; k++) {
       const T = k % 2 ? aux.peelB : aux.peelA, prev = k % 2 ? aux.peelA : aux.peelB;
@@ -3076,6 +3795,7 @@ export class Viewer {
     const vib = this._vib;
     this._vibNow = vib ? this.vibrationOffset(now) : 0;
     const moving = now < this._movingUntil;
+    this._paceMotion?.(now, moving);
     const hidden = this._hadLayout && !this._hasLayoutBox();
     if (hidden) {
     } else if (!this.gl) {
@@ -3110,6 +3830,9 @@ export class Viewer {
     const k = this._pixelScale ?? 1;
     const fp = this._frameParams(this.camera, W * ss, H * ss, this._dpr * ss * k, null, moving, ss, k);
     fp.dof = this._dofParams(this.camera, fp, H * ss, moving, true);
+    fp.fastMotion = moving && ss < 1;
+    fp.interactive = true;
+
     this.info.dofFrame = fp.dof ? (fp.dof.fast ? "fast" : "full") : null;
     this._scene.resize(W * ss, H * ss);
     this._drawScene(this._scene, this._aux, fp, {});
@@ -3669,10 +4392,11 @@ export class Viewer {
       for (const l of this.lines.values()) this._freeSimple(l);
       this.programs?.destroy();
       for (const t of Object.values(this._tex || {})) if (t) gl.deleteTexture(t);
-      for (const t of [this._dummyMode, this._white]) if (t) gl.deleteTexture(t);
+      for (const t of [this._dummyMode, this._white, this._fusedTex]) if (t) gl.deleteTexture(t);
+      for (const c of Object.values(this._cellTex || {})) if (c?.tex) gl.deleteTexture(c.tex);
       for (const t of [this._scene, this._pickTarget, ...Object.values(this._aux || {})]) t?.destroy?.();
-      for (const b of [this._quadBuf, this._bquadBuf, this._arrowBuf, this._bondEndsBuf, this._bondParamsBuf, this._bondStyleBuf, this._bondColorBuf]) if (b) gl.deleteBuffer(b);
-      for (const a of [this._atomVao, this._emptyVao, this._bondVao]) if (a) gl.deleteVertexArray(a);
+      for (const b of [this._quadBuf, this._bquadBuf, this._arrowBuf, this._bondEndsBuf, this._bondParamsBuf, this._bondStyleBuf, this._bondColorBuf, this._glassFlagBuf]) if (b) gl.deleteBuffer(b);
+      for (const a of [this._atomVao, this._emptyVao, this._bondVao, this._glassBondVao]) if (a) gl.deleteVertexArray(a);
       gl.getExtension("WEBGL_lose_context")?.loseContext();
     }
     this._tex = {};

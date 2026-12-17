@@ -1,4 +1,4 @@
-import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT, LOOKS } from "./common.js";
+import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT, LOOKS, MATERIALS, GLASS_GLSL } from "./common.js";
 import { DASH_GLSL } from "./dash.js";
 
 const BOND_UNIFORMS = /* glsl */ `
@@ -30,6 +30,8 @@ uniform float uBondShade;       // style bond.shade (R37): 1 = the atoms' materi
 uniform float uBondGloss;       // style bond.gloss (R42): lit shading, factor on the bonds' specular highlight (1 = the
 uniform vec4 uLookBond[8];      // look slot k (mixed schemes, LOOKS): [2k] radius factors full, multiple, hbond, partial;
 uniform vec4 uLookDash[16];     // look slot k: [4k + kind] as uDash
+uniform int uGlass;             // see-through glass (viewer _drawGlass), bits: 1 = glass balls, 4 = glass tube joints:
+uniform int uBondMat;           // material of the lit cylinders (style bond.material, shaders/common.js MATERIALS;
 `;
 
 export const BOND_VS = /* glsl */ `#version 300 es
@@ -43,11 +45,21 @@ layout(location = 1) in uvec4 aEnds;
 layout(location = 2) in vec4 aParams;
 layout(location = 3) in vec4 aStyle;
 layout(location = 4) in vec4 aColor;
+layout(location = 5) in float aGlass;   // 1 = a glass stick (viewer _glassItems, the one list of them; read with uGlass bit 2)
+#ifdef GLASS
+uniform sampler2D uFusedNb;
+uniform float uFusedTrim;
+float fusedReach(int i, float R) {
+  int k = 8 * i;
+  if (texelFetch(uFusedNb, ivec2(k & 2047, k >> 11), 0).x < 0.0) return R;
+  return R + 1.25 * max(min(uFusedTrim, min(0.5 * R, 0.8 * (R - uBondRadius))), 0.01);
+}
+#endif
 out vec3 vRay;
 flat out vec4 vAR;     // cylinder: A (view), radius
 flat out vec4 vBS;     // cylinder: B (view), split fraction
-flat out vec4 vCI;     // flat, true depth: centre (view) and radius of atom i
-flat out vec4 vCJ;     // flat, true depth: centre (view) and radius of atom j
+flat out vec4 vCI;     // flat, true depth: centre (view) and radius of atom i; lit: the glass ball at end i (w = 0 none)
+flat out vec4 vCJ;     // flat, true depth: centre (view) and radius of atom j; lit: the glass ball at end j (w = 0 none)
 flat out vec4 vColI;
 flat out vec4 vColJ;
 flat out vec4 vSeg;    // flat: 2-D segment a, b (tangent units)
@@ -69,6 +81,19 @@ float atomExtent(int i, float rSphere, vec3 d) {
   vec4 e1 = texelFetch(uEll, t0 + ivec2(0, 1), 0), e2 = texelFetch(uEll, t0 + ivec2(0, 2), 0);
   vec3 q = vec3(dot(e0.xyz, d) / e0.w, dot(e1.xyz, d) / e1.w, dot(e2.xyz, d) / e2.w);
   return 1.0 / max(length(q), 1e-6);
+}
+
+bool ballEnd(int i, uint f, float R, uint mask) {
+  if ((f & mask) != 0u || R <= 0.0) return false;
+  if (uEllip == 1) {
+    ivec2 tc = atomTc(i);
+    if (texelFetch(uEll, ivec2(tc.x, 3 * tc.y), 0).w > 0.0) return false;
+  }
+  return true;
+}
+bool glassBall(int i, uint f, float R) {
+  if ((f & 8u) != 0u) return (uGlass & 4) != 0 && ballEnd(i, f, R, 101u);
+  return (uGlass & 1) != 0 && ballEnd(i, f, R, 109u);
 }
 
 void main() {
@@ -125,9 +150,33 @@ void main() {
   float baseW = 2.0 * r0;
 
   vec3 A = Av, B = Bv;
-  if (uTrim > 0.0) {
-    A += u * (uTrim * Pi.w);
-    B -= u * (uTrim * Pj.w);
+  float trimI = uTrim * Pi.w, trimJ = uTrim * Pj.w;
+  bool gI = false, gJ = false;
+#ifndef PICK
+  if (uGlass != 0) {
+    float dOff = abs(aParams.x) * (lookOwn() ? uLookBond[2 * gLook + 1].z : uGap) + r;
+#ifdef GLASS
+    gI = ballEnd(i, fi, Pi.w, 5u);
+    gJ = !stub && ballEnd(j, fj, Pj.w, 5u);
+#else
+    if ((uGlass & 2) != 0 && aGlass > 0.5) { collapse(); return; }   // a glass stick: drawn by the glass pass
+    gI = glassBall(i, fi, Pi.w);
+    gJ = !stub && glassBall(j, fj, Pj.w);
+#endif
+    if (gI) trimI = max(trimI, sqrt(max(Pi.w * Pi.w - dOff * dOff, 0.0)));
+    if (gJ) trimJ = max(trimJ, sqrt(max(Pj.w * Pj.w - dOff * dOff, 0.0)));
+#ifdef GLASS
+    if (uFusedTrim > 0.0 && kind != 0) {
+      float Ri = fusedReach(i, Pi.w), Rj = fusedReach(j, Pj.w);
+      if (gI) trimI = max(trimI, sqrt(max(Ri * Ri - dOff * dOff, 0.0)));
+      if (gJ) trimJ = max(trimJ, sqrt(max(Rj * Rj - dOff * dOff, 0.0)));
+    }
+#endif
+  }
+#endif
+  if (uTrim > 0.0 || gI || gJ) {
+    A += u * trimI;
+    B -= u * trimJ;
     if (dot(B - A, u) <= 0.0) { collapse(); return; }
   }
 
@@ -175,6 +224,8 @@ void main() {
     if (stub) { Lt = 2.0 * L3 - uTrim * (Pi.w + stubR); Rj = stubR; }
     vDP = dashPattern(lookOwn() ? uLookDash[4 * gLook + clamp(kind, 0, 3)] : uDash[clamp(kind, 0, 3)], baseW, Lt, (1.0 - uTrim) * Pi.w, Lt - (1.0 - uTrim) * Rj,
                       uFlat == 1 ? 2.0 * r : 0.0);   // flat: round caps of the line's half width r
+    if (gI || gJ) vDP = dashPattern(lookOwn() ? uLookDash[4 * gLook + clamp(kind, 0, 3)] : uDash[clamp(kind, 0, 3)], baseW, Lt,
+                                    max(Pi.w - trimI, 0.0), Lt - max(Rj - trimJ, 0.0), uFlat == 1 ? 2.0 * r : 0.0);
   }
   vExtra = vec4(0.0);
 
@@ -214,6 +265,8 @@ void main() {
   } else {
     vAR = vec4(A, r);
     vBS = vec4(B, split);
+    vCI = vec4(Av, gI ? Pi.w : 0.0);   // glass: the balls that cut the stick's ends
+    vCJ = vec4(Bv, gJ ? Pj.w : 0.0);
     float m = 0.75 * pixelWorld(max(A.z, B.z));
     float rr = r + m;
     vec2 a2, b2;
@@ -266,6 +319,10 @@ flat in vec4 vDK;
 flat in vec4 vDP;
 flat in vec4 vExtra;
 ${DASH_GLSL}
+${MATERIALS}
+#ifdef GLASS
+${GLASS_GLSL}
+#endif
 out vec4 oColor;
 
 void main() {
@@ -357,8 +414,26 @@ void main() {
   vec3 P = ro + t * rd;
   float s = dot(P - A, u);
   bool cap = false;   // the ray enters a dash through its end disc
+  float cs0 = 0.0, cs1 = L;   // glass: the closed piece entered (the stick, or one dash)
+  bool outS = false;  // glass: the side is met beyond the ends (inside a glass ball at that end, or a miss)
   if (kind == 0) {
-    if (s < 0.0 || s > L) discard;
+#ifdef GLASS
+    if (s < 0.0 || s > L) {
+      vec3 nE = s < 0.0 ? -u : u;
+      float dn = dot(rd, nE);
+      if (dn >= 0.0) discard;
+      float tE = dot((s < 0.0 ? A : B) - ro, nE) / dn;
+      vec3 w = ro + tE * rd - A;
+      float se = dot(w, u);
+      if (dot(w, w) - se * se > r * r) discard;
+      t = tE; P = ro + t * rd; s = se; cap = true;
+    }
+#else
+    if (s < 0.0 || s > L) {
+      if (!(s < 0.0 ? vCI.w > 0.0 : vCJ.w > 0.0)) discard;
+      outS = true;   // maybe inside the glass ball at that end (below)
+    }
+#endif
   } else {
     float on = vDP.z > 1e-6 ? vDP.z : 2.0 * r;
     float k = floor((s - vDP.x) / vDP.y + 0.5);
@@ -378,26 +453,91 @@ void main() {
       if (tc < t || tc > (-b + sqrt(disc)) / a) discard;
       t = tc; P = ro + t * rd; s = sc; cap = true;
     }
+    cs0 = max(c0 - 0.5 * on, 0.0); cs1 = min(c0 + 0.5 * on, L);
   }
+  bool sph = false;   // glass: the ray enters the stick through its concave end, from the ball that cuts it
+  vec3 Nc = vec3(0.0);
+#ifndef PICK
+  if (kind == 0 && (vCI.w > 0.0 || vCJ.w > 0.0)) {
+    for (int e = 0; e < 2; e++) {
+      vec4 Bs = e == 0 ? vCI : vCJ;
+      vec3 w = P - Bs.xyz;
+      if (Bs.w <= 0.0 || dot(w, w) >= Bs.w * Bs.w) continue;
+      vec3 oc = ro - Bs.xyz;
+      float qa = dot(rd, rd), qb = dot(oc, rd), qc = dot(oc, oc) - Bs.w * Bs.w;
+      t = (-qb + sqrt(max(qb * qb - qa * qc, 0.0))) / qa;
+      P = ro + t * rd; s = dot(P - A, u);
+      Nc = normalize(Bs.xyz - P); sph = true;
+    }
+    if (sph) {
+      vec3 w = P - A - s * u, wi = P - vCI.xyz, wj = P - vCJ.xyz;
+      if (s < -1e-4 || s > L + 1e-4 || dot(w, w) > 1.0002 * r * r
+          || dot(wi, wi) < 0.9999 * vCI.w * vCI.w || dot(wj, wj) < 0.9999 * vCJ.w * vCJ.w) discard;
+      cap = true;
+    }
+  }
+  if (outS && !sph) discard;
+#endif
   gl_FragDepth = windowDepth(P);
 #ifdef PICK
   oColor = packPick(2, int(vDK.w + 0.5));
 #else
   vec3 base = s < split * L ? vColI.rgb : vColJ.rgb;
   vec3 N = cap ? (dot(rd, u) > 0.0 ? -u : u) : normalize(P - A - s * u);   // an end disc faces back along the ray
+  if (sph) N = Nc;   // glass: the concave end where a ball cuts the stick
+#ifdef GLASS
+  {
+    float lum = dot(base, vec3(0.299, 0.587, 0.114)), dk = 1.0, xmax = 2.0;
+    if (lum < 0.25) {
+      base = mix(vec3(0.32), base, lum / 0.25); dk = mix(1.4, 1.0, lum / 0.25);   // dk: denser
+      xmax = min(xmax, 1.1 / max(uGlassP.x, 0.05));
+    }
+    vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-P);
+    vec2 fc = gl_FragCoord.xy;
+    float lr = length(rd), jit = glassNoise(fc);
+    vec3 v = rd / lr, Nb;
+    bool intoBall;
+    float tb = t + glassCylExit(P, v, A, u, cs0, cs1, r, vCI, vCJ, Nb, intoBall) / lr;   // where the straight path leaves
+    vec4 S0 = texelFetch(uGlassBg, ivec2(fc), 0), S;
+    float tO = -glassZ(texelFetch(uGlassDepth, ivec2(fc), 0).r);
+    bool backWall = tb < tO + 0.03 / lr;   // a ball drawn earlier, its surface the stick's far end: still the far wall
+    float x = clamp((min(tb, tO) - t) * lr / (2.0 * r), 0.0, 1.0);
+    float rpx = r / pixelWorld(P.z) * uPxRatio;
+    if (uGlassL.x > 0.5) {
+      vec3 o, d, Nq;
+      float path;
+      glassCylExitRay(P, N, v, A, u, cs0, cs1, r, vCI, vCJ, o, d, path, Nq);
+      vec4 Sx = glassSee(o, d, jit, uGlassP.y * 0.9 * rpx);
+      if (backWall) { S = Sx; Nb = Nq; x = clamp(path / (2.0 * r), 0.0, 1.0); } else S = S0;
+    } else {
+      S = glassMagnify(P, N, t, lr, r, rpx, S0, jit);   // uniform control flow (quad average)
+      if (!backWall) S = S0;
+    }
+    vec3 Tv;
+    vec3 col = glassSurface(base, N, V, Nb, backWall, min(dk * x, xmax), S, Tv);
+    float ow = uOutlineWorld > 0.0 ? uOutlineWorld : uOutlinePx * pixelWorld(P.z);
+    if (ow > 0.0 && sqrt(max(dot(op, op) - b * b / a, 0.0)) > r - ow) { col = uOutlineColor; Tv = vec3(0.0); }
+    oColor = glassOut(col, Tv, S, P.z);
+    return;
+  }
+#endif
   vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-P);
   vec3 col = shadeLook(base, N, V);
   vec4 Lk = lookLight();
   vec3 Ld = lookDir();
   int shd = lookShading();
   float bShade = lookOwn() ? uLookLine[gLook].z : uBondShade, bGloss = lookOwn() ? uLookLine[gLook].w : uBondGloss;
-  if (bShade != 1.0) {
-    if (shd == 0) col -= (1.0 - bShade) * Lk.y * max(dot(N, Ld), 0.0) * base;
-    else col *= bShade;
-  }
-  if (bGloss != 1.0 && shd == 0) {
-    vec3 Hb = normalize(Ld + V);
-    col = max(col - (1.0 - bGloss) * Lk.z * pow(max(dot(N, Hb), 0.0), Lk.w), vec3(0.0));
+  if (uBondMat != 0 && !lookOwn() && shd == 0) {
+    col = shadeMat(uBondMat, base, N, V, bShade, bGloss);
+  } else {
+    if (bShade != 1.0) {
+      if (shd == 0) col -= (1.0 - bShade) * Lk.y * max(dot(N, Ld), 0.0) * base;
+      else col *= bShade;
+    }
+    if (bGloss != 1.0 && shd == 0) {
+      vec3 Hb = normalize(Ld + V);
+      col = max(col - (1.0 - bGloss) * Lk.z * pow(max(dot(N, Hb), 0.0), Lk.w), vec3(0.0));
+    }
   }
   float oW = lookOwn() ? uLookLine[gLook].y : uOutlineWorld, oPx = lookOwn() ? uLookLine[gLook].x : uOutlinePx;
   float ow = oW > 0.0 ? oW : oPx * pixelWorld(P.z);

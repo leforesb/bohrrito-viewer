@@ -1,9 +1,17 @@
-import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT, LOOKS } from "./common.js";
+import { PRELUDE, FRAG_CAMERA, SHADING, PICK_OUT, LOOKS, MATERIALS, GLASS_GLSL } from "./common.js";
 import { CLIP_GLSL } from "./mesh.js";
+import { FUSED_COMMON, FUSED_OBJECT, FUSED_FS } from "./fused.js";
+import { BUBBLE_DATA, BUBBLE_GLASS, BUBBLE_VDW } from "./bubble.js";
 
 export const ATOM_VS = /* glsl */ `#version 300 es
 ${PRELUDE}
 ${SHADING}
+#ifdef FUSED
+${FUSED_OBJECT}
+#elif !defined(PICK) && !defined(HALO_ONLY) && !defined(VDW)
+${FUSED_COMMON}
+uniform int uFused;             // 1: the fused atoms (uFusedNb) are left out of this pass (drawn by the FUSED variant)
+#endif
 layout(location = 0) in vec2 aCorner;
 uniform int uPass;
 uniform int uDisc;
@@ -18,12 +26,21 @@ uniform float uSelDotPx;        // radius (logical px) of the marker of selected
 uniform sampler2D uRad;         // R32F per-atom van der Waals radius (Å)
 uniform float uRadScale;
 uniform vec4 uVdwColor;         // a > 0: one colour for every sphere
+#ifdef BUBBLE
+uniform highp sampler2D uCellOrder;   // the cells' rows back to front (render/cells.js cellOrder), 2048 per texture row
+uniform highp sampler2D uCells;       // the cells (shaders/bubble.js BUBBLE_DATA): texel 1 of a row holds its atom
+flat out int vCell;
+#endif
 #endif
 uniform int uEllip;             // 1: per-atom ellipsoids in uEll
 uniform sampler2D uEll;         // RGBA32F, 3 rows per texture row of atoms: axis k (world, unit) + semi-axis (Å)
 uniform int uMark;              // 0 none, 1 flat lines, 2 raised lines
 uniform float uMarkWidth;       // Å
 uniform float uMarkHeight;      // Å: relief of raised markings (R39)
+uniform int uGlass;             // bits: 1 glass balls (atom.material "glass"), 4 glass tube joints (bond material
+#if defined(GLASS) || defined(FUSED)
+uniform int uGlassOne;          // the atom drawn: one glass (or fused) object per draw, back to front (viewer _drawGlass)
+#endif
 out vec3 vRay;
 flat out vec4 vE0;              // ellipsoid: view-space principal axes + semi-axes (w = 0: a sphere)
 flat out vec4 vE1;
@@ -40,7 +57,19 @@ flat out float vJoint;          // 1 = tube joint: lifted above its bonds in the
 flat out float vFogA;           // disc mode: xyzrender fog alpha (faded toward transparency when uFogToAlpha == 1)
 
 void main() {
+#if defined(GLASS) || defined(FUSED)
+  int i = uGlassOne;
+#else
   int i = gl_InstanceID;
+#endif
+#ifdef VDW
+#ifdef BUBBLE
+  vCell = int(texelFetch(uCellOrder, ivec2(gl_InstanceID & 2047, gl_InstanceID >> 11), 0).r + 0.5);
+  vec4 cellInfo = texelFetch(uCells, ivec2(1, vCell), 0);
+  i = int(cellInfo.x + 0.5);
+  if (cellInfo.z > 0.5) { gl_Position = OFFSCREEN; return; }   // an empty cell (a duplicate, a ball inside another)
+#endif
+#endif
   vId = i;
   uint f = atomFlags(i);
   vJoint = (f & 8u) != 0u ? 1.0 : 0.0;
@@ -48,6 +77,9 @@ void main() {
   if ((f & 1u) != 0u || (uPass == 0 && transp) || (uPass == 1 && !transp)) { gl_Position = OFFSCREEN; return; }
 #ifdef PICK
   if ((f & 16u) != 0u) { gl_Position = OFFSCREEN; return; }   // unpickable (viewer.setUnpickable)
+#endif
+#if !defined(FUSED) && !defined(PICK) && !defined(HALO_ONLY) && !defined(VDW)
+  if (uFused == 1 && fusedLine(i, 0).x >= 0.0) { gl_Position = OFFSCREEN; return; }
 #endif
 #ifndef PICK
   if (uDisc == 1 && (f & 10u) == 8u) { gl_Position = OFFSCREEN; return; }   // unselected tube joint: bond caps join
@@ -76,6 +108,15 @@ void main() {
     }
   }
 #endif
+#if !defined(VDW) && !defined(PICK)
+  bool glassy = uShading == 0 && uDisc == 0 && vE0.w == 0.0
+    && ((f & 104u) == 0u ? (uGlass & 1) != 0 : (f & 104u) == 8u && (uGlass & 4) != 0);
+#ifdef GLASS
+  if (!glassy) { gl_Position = OFFSCREEN; return; }
+#elif !defined(HALO_ONLY)
+  if (glassy) { gl_Position = OFFSCREEN; return; }
+#endif
+#endif
   bool selDot = false;
 #ifdef PICK
   if (r <= 0.0) r = uMinRadius;   // atoms of wireframe parts are drawn as line ends but stay pickable
@@ -90,6 +131,9 @@ void main() {
 #endif
   vHalo = halo;
   float rq = r + halo + (uDisc == 1 ? 0.5 * uStrokeWorld : 0.0) + 0.75 * pxw;
+#ifdef FUSED
+  rq = max(rq, uFBound + 0.75 * pxw);   // fused joints: the object's bounding sphere
+#endif
   vC = vec4(C, r);
   vec4 col = atomColor(i);
   if (selDot) col.rgb = uSelColor;
@@ -123,9 +167,19 @@ void main() {
     gl_Position = uProj * vec4(p, C.z, 1.0);
   } else {
     float d = -C.z;
+#ifdef FUSED
+    if (d - (r + halo) < uNear) { gl_Position = OFFSCREEN; return; }
+    vec2 t;
+    if (d - rq < uNear) t = vec2((aCorner.x + uProj[2][0]) / uProj[0][0], (aCorner.y + uProj[2][1]) / uProj[1][1]);
+    else {
+      vec2 bx = sphereBounds(C.x, d, rq), by = sphereBounds(C.y, d, rq);
+      t = vec2(aCorner.x < 0.0 ? bx.x : bx.y, aCorner.y < 0.0 ? by.x : by.y);
+    }
+#else
     if (d - rq < uNear) { gl_Position = OFFSCREEN; return; }
     vec2 bx = sphereBounds(C.x, d, rq), by = sphereBounds(C.y, d, rq);
     vec2 t = vec2(aCorner.x < 0.0 ? bx.x : bx.y, aCorner.y < 0.0 ? by.x : by.y);
+#endif
     vRay = vec3(t, -1.0);
     gl_Position = uProj * vec4(t, -1.0, 1.0);
     gl_Position /= gl_Position.w;
@@ -182,6 +236,14 @@ flat in vec3 vLo;
 flat in vec3 vStroke;
 flat in float vJoint;
 flat in float vFogA;
+#ifdef VDW
+#ifdef BUBBLE
+flat in int vCell;
+#endif
+#endif
+#ifdef FUSED
+${FUSED_OBJECT}
+#endif
 out vec4 oColor;
 
 float lkOutPx, lkOutW, lkGrid, lkGridPx;
@@ -199,6 +261,44 @@ void initLook() {
     lkGridCol = uLookGridColor[gLook].rgb; lkGridTilt = uLookGridTilt[gLook].xy;
   }
 }
+
+uniform int uAtomMat;
+uniform int uJointMat;
+${MATERIALS}
+vec3 shadeAtom(vec3 base, vec3 N, vec3 V) {
+  int m = vJoint > 0.5 ? uJointMat : uAtomMat;
+  if (m == 0 || lookOwn() || uShading != 0) return shadeLook(base, N, V);
+  return shadeMat(m, base, N, V, 1.0, 1.0);
+}
+
+#ifdef GLASS
+${GLASS_GLSL}
+#ifdef BUBBLE
+${BUBBLE_DATA}
+${BUBBLE_GLASS}
+#endif
+vec3 glassBall(vec3 ro, vec3 rd, vec3 C, float r, float ta, float tb, vec3 P, vec3 N, vec3 V, out vec3 Tv, out vec4 S) {
+  vec2 fc = gl_FragCoord.xy;
+  float lr = length(rd), jit = glassNoise(fc);
+  vec4 S0 = texelFetch(uGlassBg, ivec2(fc), 0);
+  float tO = -glassZ(texelFetch(uGlassDepth, ivec2(fc), 0).r);
+  bool backWall = tb < tO + 0.03 / lr;
+  float x = clamp((min(tb, tO) - ta) * lr / (2.0 * r), 0.0, 1.0);   // path inside / diameter
+  float rpx = r / pixelWorld(C.z) * uPxRatio;                 // radius in target pixels
+  vec3 Nb = (ro + tb * rd - C) / r;
+  if (uGlassL.x > 0.5) {
+    vec3 o, d, Nq;
+    float path;
+    glassBallExit(P, N, rd / lr, C, r, o, d, path, Nq);
+    vec4 Sx = glassSee(o, d, jit, uGlassP.y * 0.35 * rpx);
+    if (backWall) { S = Sx; Nb = Nq; x = clamp(path / (2.0 * r), 0.0, 1.0); } else S = S0;
+  } else {
+    S = glassMagnify(P, N, ta, lr, r, rpx, S0, jit);   // uniform control flow (quad average)
+    if (!backWall) S = S0;
+  }
+  return glassSurface(vColor.rgb, N, V, Nb, backWall, x, S, Tv);
+}
+#endif
 
 float xyzrT(vec2 p) {
   const vec2 F = vec2(-0.34, 0.34);
@@ -477,7 +577,7 @@ void drawEllipsoid(vec3 ro, vec3 rd, vec3 C, float alpha) {
       float tg = xyzrT(N.xy);
       col = tg < 0.4 ? mix(vHi, vColor.rgb, tg / 0.4) : mix(vColor.rgb, vLo, clamp((tg - 0.4) / 0.6, 0.0, 1.0));
     } else col = vColor.rgb;
-  } else col = shadeLook(vColor.rgb, N, V);
+  } else col = shadeAtom(vColor.rgb, N, V);
   float dist, rate; vec3 T;
   if (ridge) {
     vec2 n2 = raisedNormal2(ridgeX, ridgeA, ridgeH);
@@ -514,10 +614,31 @@ void drawEllipsoid(vec3 ro, vec3 rd, vec3 C, float alpha) {
 }
 #endif
 
+#ifdef VDW
+#ifdef BUBBLE
+${BUBBLE_DATA}
+${BUBBLE_VDW}
+#endif
+#endif
+
+#ifdef FUSED
+${FUSED_FS}
+#endif
+
 void main() {
   initLook();
   vec3 ro, rd;
   viewRay(vRay, ro, rd);
+#ifdef FUSED
+  fusedDraw(ro, rd);   // fused joints (shaders/fused.js)
+  return;
+#endif
+#ifdef VDW
+#ifdef BUBBLE
+  bubbleVdw(ro, rd);   // the vdW overlay's bubbles (shaders/bubble.js)
+  return;
+#endif
+#endif
   vec3 C = vC.xyz;
   float r = vC.w;
   float alpha = uPass == 1 ? vColor.a : 1.0;
@@ -607,7 +728,18 @@ void main() {
   N *= inner;
 #endif
   vec3 V = uOrtho == 1 ? vec3(0.0, 0.0, 1.0) : normalize(-P);
+#ifdef VDW
   vec3 col = shadeLook(vColor.rgb, N, V);
+#elif defined(GLASS)
+  vec3 Tv; vec4 S;
+#ifdef BUBBLE
+  vec3 col = bubbleGlass(ro, rd, C, r, t, (-b + sqrt(disc)) / a, P, N, V, Tv, S);   // a bubble-glass cell
+#else
+  vec3 col = glassBall(ro, rd, C, r, t, (-b + sqrt(disc)) / a, P, N, V, Tv, S);
+#endif
+#else
+  vec3 col = shadeAtom(vColor.rgb, N, V);
+#endif
 #ifndef VDW
   if (lkGrid > 0.0) {
     float k = lkGrid / 3.14159265;
@@ -630,18 +762,31 @@ void main() {
     }
     float dpx = dA * r / pixelWorld(P.z);
     float h = 0.5 * lkGridPx;
-    col = mix(col, lkGridCol, 0.85 * (1.0 - smoothstep(h - 0.5, h + 0.5, dpx)));
+    float gc = 0.85 * (1.0 - smoothstep(h - 0.5, h + 0.5, dpx));
+    col = mix(col, lkGridCol, gc);
+#ifdef GLASS
+    Tv *= 1.0 - gc;
+#endif
   }
 #endif
   float ow = lkOutW > 0.0 ? lkOutW : lkOutPx * pixelWorld(C.z);
   if (ow > 0.0 && sqrt(rho2) > r - ow) col = lkOutCol;
   if (vSel == 1 && uSelTint > 0.0) col = mix(col, uSelColor, uSelTint);
+#ifdef GLASS
+  if (ow > 0.0 && sqrt(rho2) > r - ow) Tv = vec3(0.0);
+  if (vSel == 1 && uSelTint > 0.0) Tv *= 1.0 - uSelTint;
+#else
   col = fogMix(col, fogLinear(P.z));
+#endif
   alpha *= gFogKeep;
 #ifdef HALO_ONLY
   discard;
 #endif
+#ifdef GLASS
+  oColor = glassOut(col, Tv, S, P.z);   // no blending: S holds what is behind (shaders/common.js GLASS_GLSL)
+#else
   oColor = vec4(col * alpha, alpha);
+#endif
 #endif
 }
 `;

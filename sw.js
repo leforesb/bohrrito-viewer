@@ -1,9 +1,9 @@
 "use strict";
 
 const BUILD = {
- "version": "1.5.0",
- "build": "075708551495",
- "cache": "bohrrito-viewer-075708551495",
+ "version": "1.5.1",
+ "build": "043587980d49",
+ "cache": "bohrrito-viewer-043587980d49",
  "files": [
   "README.md",
   "css/viewer.css",
@@ -42,7 +42,9 @@ const BUILD = {
   "js/model/bohrview.js",
   "js/model/cell.js",
   "js/model/elements.js",
+  "js/model/radii.js",
   "js/render/camera.js",
+  "js/render/cells.js",
   "js/render/dashes.js",
   "js/render/dots.js",
   "js/render/ellipsoids.js",
@@ -57,8 +59,10 @@ const BUILD = {
   "js/render/picking.js",
   "js/render/shaders/atoms.js",
   "js/render/shaders/bonds.js",
+  "js/render/shaders/bubble.js",
   "js/render/shaders/common.js",
   "js/render/shaders/dash.js",
+  "js/render/shaders/fused.js",
   "js/render/shaders/lines.js",
   "js/render/shaders/mesh.js",
   "js/render/shaders/post.js",

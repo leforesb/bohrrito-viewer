@@ -345,7 +345,8 @@ const SCENE = obj({
     style: STYLE, "hidden?": arr("u8"), "atomColors?": arr("u8"), "atomAlpha?": arr("u8"), "atomRadii?": arr("f32"),
     "mixed?": obj({ styles: list(STYLE, 255, 1), assign: arr("u8") }),
     "bondColors?": arr("u8"), "bondRadii?": arr("f32"),
-    "vdw?": obj({ scale: num(0), opacity: num(0, 1), color: nullable(COLOR), table: en("elements", "xyzrender") }),
+    "vdw?": obj({ scale: num(0), opacity: num(0, 1), color: nullable(COLOR), table: en("elements", "xyzrender", "alvarez", "bondi", "rahm", "charry"),
+      "look?": en("bubbles", "flat") }),
     "periodicBonds?": en("hide", "show"),
   }),
   camera: obj({

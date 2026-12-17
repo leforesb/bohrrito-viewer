@@ -1,2 +1,2 @@
-export const VERSION = "1.5.0";
-export const BUILD = "075708551495";
+export const VERSION = "1.5.1";
+export const BUILD = "043587980d49";
