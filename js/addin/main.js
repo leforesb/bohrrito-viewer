@@ -38,7 +38,7 @@ let kept = null;
 try { kept = window.sessionStorage.getItem("hostInfoValue"); } catch (_) { kept = null; }
 const query = parseQuery(window.location.search, { hash: window.location.hash, stored: kept });
 
-const viewer = new Viewer(canvas, { elementsUrl: "data/elements.json", mouseMap: "standard", contextAttributes: { preserveDrawingBuffer: true } });
+const viewer = new Viewer(canvas, { elementsUrl: "data/elements.json", mouseMap: "standard", contextAttributes: { preserveDrawingBuffer: true }, halfResMotion: false });
 marks.viewer = clock();
 viewer.overlay.setNotice(null);
 const storage = createStorage({ bytesToBase64: codec.bytesToBase64, base64ToBytes: codec.base64ToBytes, crc32: codec.crc32, maxFileBytes: codec.LIMITS.maxFileBytes });

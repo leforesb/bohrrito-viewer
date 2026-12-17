@@ -198,8 +198,9 @@ const toMask = (m, n) => {
 };
 
 export class Viewer {
-  constructor(canvas, { app = null, style = null, mouseMap = null, elementsUrl, contextAttributes = null } = {}) {
+  constructor(canvas, { app = null, style = null, mouseMap = null, elementsUrl, contextAttributes = null, halfResMotion = true } = {}) {
     this.canvas = canvas;
+    this._halfResMotion = halfResMotion !== false;
     this.app = app;
     this._contextAttributes = contextAttributes && typeof contextAttributes === "object" ? { ...contextAttributes } : null;
     this._pixelScale = 1;            // setPixelScale: factor of every pixel-sized feature (1 in Bohrrito)
@@ -2432,7 +2433,7 @@ export class Viewer {
   }
 
   _fastMotion() {
-    return this.style.quality.fastMotion !== false && this._motion.fast;
+    return this._halfResMotion !== false && this.style.quality.fastMotion !== false && this._motion.fast;
   }
 
   _paceMotion(now, moving) {

@@ -70,7 +70,7 @@ function openerLink() {
 
 const byOffice = query.hostInfo || /(^|[?&#])_host_info(=|&|$)/i.test(window.location.search + window.location.hash);
 const link = token ? (byOffice ? officeLink() : (openerLink() || officeLink())) : null;
-const viewer = new Viewer(canvas, { elementsUrl: "data/elements.json", mouseMap: "standard" });
+const viewer = new Viewer(canvas, { elementsUrl: "data/elements.json", mouseMap: "standard", halfResMotion: false });
 viewer.overlay.setNotice(null);
 let store = null;
 try { store = createStore({ indexedDB: window.indexedDB ?? null }); } catch (_) { store = null; }
